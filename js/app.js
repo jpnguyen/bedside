@@ -15,7 +15,7 @@ import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.13';
+export const VERSION = '0.1.14';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -25,11 +25,12 @@ const SETTING_DEFAULTS = {
   gateDb: 3,
   clipsPerNight: 12,
   clipDays: 30,
-  tagSet: ['Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise', 'Weekend'],
+  tagSet: ['Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise'],
   sleepGoal: GOAL_DEFAULT, // hours a day; colours the calendar, charts and cards (js/bands.js)
 };
 // the list before 0.1.7: a phone that still has exactly this list stored gets the new one
 const OLD_TAG_SET = ['Alcohol', 'Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise', 'Weekend'];
+// 0.1.14 took Weekend off the list (Trends already compares weekends with weekdays); see loadSettings
 
 const app = {
   settings: { ...SETTING_DEFAULTS },
@@ -94,6 +95,15 @@ async function loadSettings() {
   const s = await db.get('settings', {});
   app.settings = sanitizeSettings(s, SETTING_DEFAULTS); // stored settings are checked too, so a bad value can't lock up the app
   if (app.settings.tagSet.join('|') === OLD_TAG_SET.join('|')) app.settings.tagSet = [...SETTING_DEFAULTS.tagSet];
+  // Weekend comes off a stored list once, even an edited one; added back later in Settings, it stays.
+  // Nights already tagged Weekend keep the tag.
+  if (!(await db.get('weekendTagDropped', false))) {
+    if (app.settings.tagSet.includes('Weekend')) {
+      app.settings.tagSet = app.settings.tagSet.filter((t) => t !== 'Weekend');
+      await saveSettings();
+    }
+    await db.set('weekendTagDropped', true);
+  }
 }
 async function saveSettings() { await db.set('settings', app.settings); }
 
