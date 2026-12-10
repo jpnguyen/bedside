@@ -157,6 +157,23 @@ export function clockFrom6pm(min) {
   return `${p2(Math.floor(m / 60))}:${p2(m % 60)}`;
 }
 
+/**
+ * Sleep a day with and without each tag. A day carries a tag when any of its records (the night or a nap) does,
+ * and its sleep is the whole day's (night + naps, as everywhere else). Averages in hours; most-used tags first:
+ * [{ tag, nWith, avgWith, nWithout, avgWithout }].
+ */
+export function tagSleep(days) {
+  const tagged = days.map((d) => ({ h: d.totalSec / 3600, tags: new Set(d.records.flatMap((r) => r.tags || [])) }));
+  const names = new Set(tagged.flatMap((x) => [...x.tags]));
+  const rows = [];
+  for (const tag of names) {
+    const w = tagged.filter((x) => x.tags.has(tag)).map((x) => x.h);
+    const wo = tagged.filter((x) => !x.tags.has(tag)).map((x) => x.h);
+    rows.push({ tag, nWith: w.length, avgWith: mean(w), nWithout: wo.length, avgWithout: mean(wo) });
+  }
+  return rows.sort((a, b) => b.nWith - a.nWith || a.tag.localeCompare(b.tag));
+}
+
 /** Average sleep per day (hours) by weekday of the day (the morning the night ended). */
 export function byWeekdaySleep(days) {
   const buckets = WEEKDAYS.map(() => []);

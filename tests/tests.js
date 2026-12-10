@@ -10,7 +10,7 @@ import { rolling, byWeekday, tagComparison, nightOf, headline } from '../js/stat
 import { Detector, HOP, PATCH, windowFor, FRAME_SEC } from '../js/detector.js';
 import {
   bedTimes, inBedSec, timesEdited, dayKeyOf, sleepDays, unionSec, diaryRows, regularity, clockFrom6pm, byWeekdaySleep, weekendSplit,
-  manualId, manualRecord, checkTimes, isSnoreNight, parseKey,
+  manualId, manualRecord, checkTimes, isSnoreNight, parseKey, tagSleep,
 } from '../js/sleep.js';
 import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText, BAND_COLORS } from '../js/bands.js';
 import { ring, weekBars, spark, diaryChart } from '../js/charts.js';
@@ -550,6 +550,24 @@ async function unit() {
     const D = { ...DEFAULTS, sleepGoal: 7, tagSet: ['a'] };
     ok(sanitizeSettings({ sleepGoal: 7.5 }, D).sleepGoal === 7.5, 'kept');
     ok(sanitizeSettings({ sleepGoal: 12 }, D).sleepGoal === 7 && sanitizeSettings({ sleepGoal: '8' }, D).sleepGoal === 7, 'out of range or a string falls back');
+  });
+
+  await test('tags: sleep a day with and without each tag', () => {
+    const at = (d, hh, mm = 0) => new Date(2026, 10, d, hh, mm).getTime();
+    const recs = [
+      { id: 'a', source: 'bedside', start: at(1, 23), end: at(2, 5), tags: ['Late meal'] }, // 6 h, counts toward Nov 2
+      { id: 'b', source: 'bedside', start: at(2, 22), end: at(3, 6), tags: [] }, // 8 h, Nov 3
+      { id: 'c', source: 'bedside', kind: 'nap', manual: true, start: at(3, 13), end: at(3, 14), tags: ['Late meal'] }, // + 1 h nap on Nov 3, tagged
+      { id: 'd', source: 'bedside', start: at(3, 22), end: at(4, 7), tags: ['Exercise'] }, // 9 h, Nov 4
+    ];
+    const rows = tagSleep(sleepDays(recs));
+    const late = rows.find((r) => r.tag === 'Late meal'), ex = rows.find((r) => r.tag === 'Exercise');
+    ok(rows[0].tag === 'Late meal', 'most-used first');
+    ok(late.nWith === 2 && late.nWithout === 1, 'a tagged nap tags its day');
+    near(late.avgWith, (6 + 9) / 2, 1e-9, 'with: Nov 2 (6 h) and Nov 3 (8 h + 1 h nap)');
+    near(late.avgWithout, 9, 1e-9, 'without: Nov 4');
+    ok(ex.nWith === 1 && ex.avgWith === 9, 'one day');
+    ok(tagSleep(sleepDays(recs.map((r) => ({ ...r, tags: [] })))).length === 0, 'no tags, no rows');
   });
 
   await test('last backup: counted in calendar days', () => {

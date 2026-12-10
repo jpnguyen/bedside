@@ -8,14 +8,14 @@ import { nightTimeline, trendChart, weekdayChart, sleepTrendChart, diaryChart, H
 import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
 import {
   isNap, isManual, isSnoreNight, bedTimes, inBedSec, timesEdited, dateKey, parseKey, dayKeyOf, sleepDays, diaryRows, mainNight,
-  regularity, clockFrom6pm, byWeekdaySleep, weekendSplit, sleepSummary, manualId, manualRecord, checkTimes,
+  regularity, clockFrom6pm, byWeekdaySleep, weekendSplit, sleepSummary, manualId, manualRecord, checkTimes, tagSleep,
 } from './sleep.js';
 import { DEFAULTS, rescore } from './night.js';
 import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.11';
+export const VERSION = '0.1.12';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -980,7 +980,21 @@ async function renderTrends(rangeArg) {
   }
   const trend = h('div');
   const wk = h('div');
-  const tagRows = tagComparison(nights).filter((r) => r.nWith >= 1);
+  // tags: sleep a day (every day in the range) and snoring (recorded nights), each with and without the tag
+  const snoreByTag = new Map(tagComparison(nights).map((r) => [r.tag, r]));
+  const sleepByTag = new Map(tagSleep(sdays).map((r) => [r.tag, r]));
+  const tagNames = [...new Set([...sleepByTag.keys(), ...snoreByTag.keys()])]
+    .sort((a, b) => (sleepByTag.get(b)?.nWith || 0) - (sleepByTag.get(a)?.nWith || 0) || a.localeCompare(b));
+  const both = (big, small) => [h('b', { text: big }), h('small', { text: small })];
+  const tagRow = (t) => {
+    const sl = sleepByTag.get(t), sn = snoreByTag.get(t);
+    const n = sl ? sl.nWith : sn.nWith;
+    return h('tr', {},
+      h('td', {}, both(t, `${n} day${n === 1 ? '' : 's'}`)),
+      h('td', { class: 'num' }, sl ? both(hrs(sl.avgWith), `without ${hrs(sl.avgWithout)}`) : both('–', '')),
+      h('td', { class: 'num' }, sn ? both(pct(sn.avgWith), `without ${pct(sn.avgWithout)}` + (sn.nWith !== n ? ` · ${sn.nWith} night${sn.nWith === 1 ? '' : 's'}` : '')) : both('–', 'not recorded')),
+    );
+  };
   const spread = Number.isFinite(reg.wakeSd) ? `wake time varies ±${Math.round(reg.wakeSd)} min` : '';
   const rangeName = { '30': 'last 30 days', '90': 'last 90 days', '365': 'last year', all: 'all time' }[key];
   setView(
@@ -1011,10 +1025,14 @@ async function renderTrends(rangeArg) {
       card('Snoring by weekday', 'evening the night started', wk),
     ) : h('p', { class: 'muted', text: 'No recorded nights in this range.' }),
     h('h2', { text: 'Tags' }),
-    tagRows.length ? h('div', { class: 'card' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', { text: 'Tag' }), h('th', { class: 'num', text: 'Nights' }), h('th', { class: 'num', text: 'With' }), h('th', { class: 'num', text: 'Without' }))),
-      h('tbody', {}, tagRows.map((r) => h('tr', {}, h('td', { text: r.tag }), h('td', { class: 'num', text: String(r.nWith) }), h('td', { class: 'num', text: pct(r.avgWith) }), h('td', { class: 'num', text: pct(r.avgWithout) })))),
-    ), h('p', { class: 'hint', text: 'A pattern, not proof: few nights or nights that differ in other ways can mislead.' })) : h('p', { class: 'muted', text: 'Tag nights (late meal, congestion, slept on back…) to compare them here.' }),
+    tagNames.length ? h('div', { class: 'card' },
+      h('div', { class: 'card-h' }, h('b', { text: 'With the tag, and without it' })),
+      h('table', { class: 'tags-table' },
+        h('thead', {}, h('tr', {}, h('th', { text: 'Tag' }), h('th', { class: 'num', text: 'Sleep a day' }), h('th', { class: 'num', text: 'Snoring' }))),
+        h('tbody', {}, tagNames.map(tagRow)),
+      ),
+      h('p', { class: 'hint', text: 'Sleep a day counts the whole day the tagged night or nap belongs to (night + naps). Snoring counts recorded nights only. A pattern, not proof: few days, or days that differ in other ways, can mislead.' }),
+    ) : h('p', { class: 'muted', text: 'Tag nights (late meal, congestion, slept on back…) to compare them here.' }),
   );
   requestAnimationFrame(() => {
     sleepTrendChart(sleepChartBox, sdays, { goal: goal() });
