@@ -12,7 +12,8 @@ import {
   bedTimes, inBedSec, timesEdited, dayKeyOf, sleepDays, unionSec, diaryRows, regularity, clockFrom6pm, byWeekdaySleep, weekendSplit,
   manualId, manualRecord, checkTimes, isSnoreNight, parseKey,
 } from '../js/sleep.js';
-import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText } from '../js/bands.js';
+import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText, BAND_COLORS } from '../js/bands.js';
+import { ring, weekBars, spark, diaryChart } from '../js/charts.js';
 
 const out = document.getElementById('out');
 const results = { pass: 0, fail: 0, failures: [], bench: null };
@@ -549,6 +550,33 @@ async function unit() {
     const D = { ...DEFAULTS, sleepGoal: 7, tagSet: ['a'] };
     ok(sanitizeSettings({ sleepGoal: 7.5 }, D).sleepGoal === 7.5, 'kept');
     ok(sanitizeSettings({ sleepGoal: 12 }, D).sleepGoal === 7 && sanitizeSettings({ sleepGoal: '8' }, D).sleepGoal === 7, 'out of range or a string falls back');
+  });
+
+  await test('dashboard charts: ring, 7-day bars, sparkline, diary totals', () => {
+    const arcs = (svg) => [...svg.querySelectorAll('circle')].slice(1); // the first circle is the track
+    let r = ring({ nightSec: 3.5 * 3600, napSec: 0, goal: 7, band: 'short', center: '3:30' });
+    ok(arcs(r).length === 1, 'night only: one arc');
+    const C = 2 * Math.PI * 52.5;
+    near(parseFloat(arcs(r)[0].getAttribute('stroke-dasharray')), C / 2, 0.01, 'half the goal = half a turn');
+    ok(arcs(r)[0].getAttribute('stroke') === BAND_COLORS.short, 'band colour');
+    r = ring({ nightSec: 6 * 3600, napSec: 3600, goal: 7, band: 'ok' });
+    ok(arcs(r).length === 2 && arcs(r)[1].getAttribute('stroke-opacity') === '0.45', 'a nap arc in a lighter shade');
+    r = ring({ nightSec: 12 * 3600, napSec: 3600, goal: 7, band: 'long' });
+    near(parseFloat(arcs(r)[0].getAttribute('stroke-dasharray')), C, 0.01, 'never more than a full turn');
+    ok(arcs(r).length === 1, 'no nap arc past a full turn');
+    const box = document.createElement('div');
+    const base = new Date(2026, 11, 4).getTime();
+    weekBars(box, [0, 1, 2, 3, 4, 5, 6].map((i) => ({ key: `2026-12-${String(4 + i).padStart(2, '0')}`, date: base + i * 86400000, totalSec: i === 2 ? null : (5 + i) * 3600, today: i === 6 })), 7);
+    const links = box.querySelectorAll('a');
+    ok(links.length === 6, 'one link per day with sleep, none for an empty day');
+    ok(links[0].getAttribute('href') === '#day/2026-12-04', 'bars open their day');
+    ok(links[0].querySelector('rect').getAttribute('fill') === BAND_COLORS.short && links[5].querySelector('rect').getAttribute('fill') === BAND_COLORS.long, 'bars in band colours');
+    ok([...box.querySelectorAll('text')].some((t) => t.textContent === '–'), 'an empty day shows a dash');
+    ok(spark([1], 'sleep') === null && spark([1, NaN], 'sleep') === null, 'a sparkline needs two values');
+    ok(spark([1, 2, 3], 'sleep').querySelector('polyline').getAttribute('points').split(' ').length === 3, 'one point per value');
+    const diary = document.createElement('div');
+    diaryChart(diary, [{ key: 'k1', date: base, segs: [{ a: 240, b: 660, nap: false, manual: false, id: 'x' }] }], { totalOf: (k) => (k === 'k1' ? 7 * 3600 + 5 * 60 : 0) });
+    ok([...diary.querySelectorAll('text')].some((t) => t.textContent === '7:05'), 'the row total in h:mm');
   });
 
   await test('app page carries a strict Content Security Policy', async () => {

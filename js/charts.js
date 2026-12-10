@@ -299,11 +299,12 @@ export function sleepTrendChart(container, days, opts = {}) {
  */
 export function diaryChart(container, rows, opts = {}) {
   const bandOf = opts.bandOf || null;
+  const totalOf = opts.totalOf || null; // (key) => seconds: each row's total, written at the right
   container.replaceChildren();
   container.classList.add('chart');
   if (!rows.some((r) => r.segs.length)) { container.textContent = 'No sleep in this range yet.'; return; }
   const RH = 9, GAP = 2;
-  const W = 360, L = 50, R = 8, T = 6, B = 24;
+  const W = 360, L = 50, R = totalOf ? 36 : 8, T = 6, B = 24;
   const ph = rows.length * (RH + GAP);
   const H = T + ph + B;
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Sleep diary: nights and naps by time of day, one row per day' }, container);
@@ -329,6 +330,8 @@ export function diaryChart(container, rows, opts = {}) {
         'fill-opacity': s.manual ? 0.35 : 1, stroke: s.manual ? col : null, 'stroke-width': s.manual ? 1 : null,
       }, svg);
     }
+    const tot = totalOf ? totalOf(r.key) : null;
+    if (Number.isFinite(tot) && tot > 0) text(svg, W - 2, y + RH - 1, hhmmDur(tot), { 'text-anchor': 'end', 'font-size': 10, fill: COLORS.text });
     const w0 = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, 18).getTime();
     const hit = el('rect', { x: L, y: y - GAP / 2, width: pw, height: RH + GAP, fill: 'transparent' }, svg);
     onPoint(hit, (e) => {
@@ -346,4 +349,69 @@ export function diaryChart(container, rows, opts = {}) {
     { label: 'Night', color: COLORS.night }, { label: 'Nap', color: COLORS.nap },
     { label: 'faint = entered by hand', color: 'rgba(51,140,237,0.35)' },
   ]);
+}
+
+/** Seconds as h:mm, e.g. 7:08. */
+const hhmmDur = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+
+/**
+ * A ring filling toward the goal (the goal is a full turn, marked by a tick at the top): the night in its band's
+ * colour, then the naps in a lighter shade of it. Returns the SVG element.
+ * o: { nightSec, napSec, goal (hours), band, center (text), sub (text), label (for screen readers), size }.
+ */
+export function ring(o) {
+  const g = goalOf(o.goal) * 3600, R = 52.5, C = 2 * Math.PI * R, SW = 11;
+  const svg = el('svg', { class: 'ring', viewBox: '0 0 120 120', width: o.size || 118, height: o.size || 118, role: 'img', 'aria-label': o.label || '' });
+  el('circle', { cx: 60, cy: 60, r: R, fill: 'none', stroke: '#262626', 'stroke-width': SW }, svg);
+  const col = BAND_COLORS[o.band] || COLORS.text2;
+  const night = Math.min(1, Math.max(0, o.nightSec || 0) / g) * C;
+  const nap = Math.min(1, Math.max(0, (o.nightSec || 0) + (o.napSec || 0)) / g) * C - night;
+  const gap = nap > 2 && night > 2 ? 1.5 : 0; // a sliver of track between the night and the naps
+  if (night > 0) el('circle', { cx: 60, cy: 60, r: R, fill: 'none', stroke: col, 'stroke-width': SW, 'stroke-dasharray': `${night - gap} ${C}`, transform: 'rotate(-90 60 60)' }, svg);
+  if (nap > 0.5) el('circle', { cx: 60, cy: 60, r: R, fill: 'none', stroke: col, 'stroke-opacity': 0.45, 'stroke-width': SW, 'stroke-dasharray': `${nap} ${C}`, transform: `rotate(${-90 + (night / C) * 360} 60 60)` }, svg);
+  el('line', { x1: 60, y1: 1, x2: 60, y2: 14, stroke: COLORS.text, 'stroke-width': 2 }, svg);
+  text(svg, 60, 63, o.center || '', { 'text-anchor': 'middle', 'font-size': 20, 'font-weight': 700, fill: COLORS.text });
+  if (o.sub) text(svg, 60, 78, o.sub, { 'text-anchor': 'middle', 'font-size': 10 });
+  return svg;
+}
+
+/**
+ * The last days as bars, one per day, in the band colour with h:mm on the bar, the goal as a dashed line and each
+ * bar a link to its day. days: [{ key, date, totalSec (null when nothing recorded), today }], oldest first.
+ */
+export function weekBars(container, days, goal) {
+  container.replaceChildren();
+  const g = goalOf(goal);
+  const W = 320, H = 76, T = 4, B = 16, n = days.length;
+  const top = Math.max(10, ...days.map((d) => (d.totalSec || 0) / 3600));
+  const ph = H - T - B;
+  const Y = (hrsV) => T + ph - (hrsV / top) * ph;
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Sleep per day, last ${n} days` }, container);
+  const slot = W / n;
+  // the goal line goes in first, so the bars cover it and their numbers stay clear
+  el('line', { x1: 0, x2: W, y1: Y(g), y2: Y(g), stroke: COLORS.text, 'stroke-width': 1, 'stroke-dasharray': '2 3' }, svg);
+  days.forEach((d, i) => {
+    const x = i * slot + 3, w = slot - 6, cx = x + w / 2;
+    const wd = new Date(d.date).toLocaleDateString(undefined, { weekday: 'narrow' });
+    text(svg, cx, H - 3, wd, { 'text-anchor': 'middle', 'font-size': 11, fill: d.today ? COLORS.text : COLORS.text2, 'font-weight': d.today ? 700 : 400 });
+    if (!(d.totalSec > 0)) { text(svg, cx, T + ph - 2, '–', { 'text-anchor': 'middle', 'font-size': 11 }); return; }
+    const band = sleepBand(d.totalSec, g);
+    const a = el('a', { href: '#day/' + d.key, 'aria-label': `${dayFmt(d.date)}: ${hrs(d.totalSec / 3600)}, ${BAND_NAMES[band].toLowerCase()}` }, svg);
+    const yTop = Y(d.totalSec / 3600);
+    const hgt = T + ph - yTop;
+    el('rect', { x, y: yTop, width: w, height: hgt, rx: 3, fill: BAND_COLORS[band] }, a);
+    if (hgt >= 18) text(a, cx, yTop + 13, hhmmDur(d.totalSec), { 'text-anchor': 'middle', 'font-size': 10, 'font-weight': 700, fill: '#0b0b0b' });
+    else text(a, cx, yTop - 3, hhmmDur(d.totalSec), { 'text-anchor': 'middle', 'font-size': 10, 'font-weight': 700, fill: COLORS.text });
+  });
+}
+
+/** A tiny line chart with no axes (a sparkline), or null with fewer than two values. cls picks the colour. */
+export function spark(values, cls) {
+  const v = values.filter(Number.isFinite);
+  if (v.length < 2) return null;
+  const lo = Math.min(...v), hi = Math.max(...v);
+  const pts = v.map((y, i) => `${(2 + (i / (v.length - 1)) * 116).toFixed(1)},${(hi === lo ? 14 : 25 - ((y - lo) / (hi - lo)) * 22).toFixed(1)}`).join(' ');
+  const svg = el('svg', { class: 'spark ' + cls, viewBox: '0 0 120 28', 'aria-hidden': 'true', preserveAspectRatio: 'none' });
+  el('polyline', { points: pts }, svg);
+  return svg;
 }
