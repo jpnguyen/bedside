@@ -1,0 +1,41 @@
+# bedside
+
+Snore tracking that stays on your phone. A small web app: add it to your Home Screen, leave it open by the bed, and in the morning see how much you snored, when, and how loud, with short clips of the loudest moments.
+
+**Privacy is the point.** No account, no server, no analytics, no ads. Everything is stored on the device (IndexedDB). The page's Content Security Policy only lets it load and fetch from its own site, so the app has no way to send recordings or results to anyone else. (A policy set in the page can't block everything a browser can do, such as following a link, but nothing in bedside sends data, and outside scripts can't be loaded into it.)
+
+## How it works
+
+- The microphone feeds an AudioWorklet; audio is resampled to 16 kHz in the page.
+- Every ~1.9 s, Google's open [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) sound model (run with TensorFlow.js, served from this repo) labels each 0.48 s slice. Slices scoring high for *Snoring* or *Snort*, for about a second or more, count as snoring.
+- Phone microphones (with their own processing off) record a quiet bedroom very quietly, around -85 dBFS, and YAMNet hears almost nothing below about -55 dBFS. So the model gets a copy of the audio boosted until the room's noise floor sits near -60 dBFS (at most +36 dB, and never so much that loud moments clip). Loudness itself is measured on the raw audio. Saved clips are raised to a listenable level.
+- Loudness is measured against the room's own noise floor (10th percentile over ~5 minutes) and split into mild / loud / epic. These bands are relative, not calibrated decibels.
+- A battery saver skips the model when the room is quiet.
+- The loudest moments (up to 12 a night, 30 s apart) are kept as 10-second WAV clips.
+- The night is checkpointed every minute; if the app closes mid-night, the next launch saves what was recorded.
+- Every 0.48 s moment's snore score and sound level are kept (2 bytes, about 120 KB a night), so a night can be counted again at another threshold: preview it on the night's page, or re-score every night from Settings. Nights recorded before version 0.1.2 can't be re-scored.
+- Each night's page says when its numbers may not be trustworthy: clear sounds but almost no snoring found, implausibly high snoring, long gaps, or a model failure.
+- Tap the black night screen for a level bar: the line marks how loud a sound must be for the model to hear it well.
+
+## Using it on an iPhone
+
+1. Open the site in Safari → Share → **Add to Home Screen**, then open bedside from the Home Screen.
+2. At bedtime: phone plugged in, by the bed; Sleep Focus on; tap **Start night**. The screen goes black but stays on (Screen Wake Lock, iOS 16.4+ in Safari and iOS 18.4+ for Home Screen apps).
+3. **Don't lock the phone.** iOS mutes a web page's microphone when the page is hidden. bedside marks any such gap and doesn't count it.
+4. In the morning, tap the screen and **hold "Hold to stop"** for 2 seconds.
+
+## Limits
+
+- Not a medical device. It cannot detect sleep apnea or breathing pauses. Loud snoring with gasping, pauses or daytime sleepiness is a reason to see a doctor.
+- Heavy breathing is the most common false alarm.
+- Accuracy on real bedrooms is unknown until compared night-by-night with another tracker.
+
+## Development
+
+No build step. Serve the folder over HTTP (`python -m http.server`) and open `index.html`; `index.html?test=1` adds a "simulate with sample sounds" button that plays local test clips (not included in the repo) instead of the microphone. `tests/index.html` runs the unit tests; `tests/index.html?bench=1` also benchmarks the detector on local ESC-50 clips.
+
+`tools/check_release.py` runs before every commit that is published: it refuses personal data, audio or data files, outside addresses in the app, and a missing or loosened security policy.
+
+**Hosting note.** Browsers treat every GitHub Pages site under one account (`<user>.github.io/...`) as a single site: they share storage, service workers and the microphone permission. Host bedside on an account or custom domain that serves nothing else, or any other page there could read its data.
+
+Third-party code and model: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
