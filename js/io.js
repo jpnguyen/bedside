@@ -81,7 +81,9 @@ export function parseImport(text) {
     const en = parseHm(r[C.end]);
     if (en !== null) {
       end = new Date(d.y, d.mo, d.d, Math.floor(en / 60), en % 60).getTime();
-      if (end <= start) end += 24 * 3600 * 1000;
+      if (end <= start) end += 24 * 3600 * 1000; // ended after midnight
+      // an end equal to the start (seen in real exports) would read as 24 hours: use the monitoring time instead
+      if (end - start >= 20 * 3600 * 1000) end = null;
     }
     const snoreMin = parseHm(r[C.snore]);
     const g = (k) => (C[k] >= 0 ? r[C[k]] : undefined);

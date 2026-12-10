@@ -14,7 +14,7 @@ import { DEFAULTS, rescore } from './night.js';
 import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 
-export const VERSION = '0.1.5';
+export const VERSION = '0.1.6';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 

@@ -499,6 +499,15 @@ async function unit() {
     ok(clockFrom6pm(-30) === '17:30' && clockFrom6pm(NaN) === '–', 'clock wraps');
   });
 
+  await test('import: an end time equal to the start falls back to the monitoring time, not 24 hours', () => {
+    const csv = 'Data Export\nPhone\nStart Date,Start Time,End Time,Time monitoring,Time Snoring,Snoring Percentage\n'
+      + '13-Jan-2026,22:06,22:06,06:22,00:10,2.6\n14-Jan-2026,22:00,05:30,07:20,00:10,2.3\n';
+    const { nights } = parseImport(csv);
+    ok(nights.length === 2, 'two nights');
+    near((nights[0].end - nights[0].start) / 60000, 382, 0.01, 'equal times -> 6 h 22 m monitored');
+    near((nights[1].end - nights[1].start) / 60000, 450, 0.01, 'a normal night keeps its end time');
+  });
+
   await test('hand entries: ids never collide, times are checked', () => {
     const s = T(2026, 12, 10, 14, 5);
     ok(manualId(s, new Set()) === 'm-20261210-1405', 'id');
