@@ -42,7 +42,13 @@ button.big { width: 100%; min-height: 64px; font-size: 1.2rem; border-radius: 16
 button.danger { border-color: var(--danger); color: var(--danger); background: transparent; }
 button.small { min-height: 44px; padding: 4px 12px; font-size: 0.9rem; }
 textarea { width: 100%; min-height: 70px; }
-input[type=datetime-local] { width: 100%; min-height: 44px; }
+input[type=datetime-local] { display: block; width: 100%; max-width: 100%; min-width: 0; min-height: 44px; }
+/* iPhone Safari gives date boxes a native minimum width that ignores width: 100%, so they ran past the card's edge;
+   without the native look they fit (tapping still opens the date and time picker). Only iOS matches this test. */
+@supports (-webkit-touch-callout: none) {
+  input[type=datetime-local] { -webkit-appearance: none; appearance: none; text-align: left; }
+  input[type=datetime-local]::-webkit-date-and-time-value { text-align: left; }
+}
 button.wide { width: 100%; margin-top: 8px; }
 .gap-top { margin-top: 12px; }
 p.label { margin: 14px 0 6px; }
