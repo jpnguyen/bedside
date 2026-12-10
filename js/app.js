@@ -14,7 +14,7 @@ import { DEFAULTS, rescore } from './night.js';
 import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 
-export const VERSION = '0.1.6';
+export const VERSION = '0.1.7';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -24,8 +24,10 @@ const SETTING_DEFAULTS = {
   gateDb: 3,
   clipsPerNight: 12,
   clipDays: 30,
-  tagSet: ['Alcohol', 'Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise', 'Weekend'],
+  tagSet: ['Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise', 'Weekend'],
 };
+// the list before 0.1.7: a phone that still has exactly this list stored gets the new one
+const OLD_TAG_SET = ['Alcohol', 'Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise', 'Weekend'];
 
 const app = {
   settings: { ...SETTING_DEFAULTS },
@@ -83,6 +85,7 @@ const nightHref = (n) => '#night/' + encodeURIComponent(n.id);
 async function loadSettings() {
   const s = await db.get('settings', {});
   app.settings = sanitizeSettings(s, SETTING_DEFAULTS); // stored settings are checked too, so a bad value can't lock up the app
+  if (app.settings.tagSet.join('|') === OLD_TAG_SET.join('|')) app.settings.tagSet = [...SETTING_DEFAULTS.tagSet];
 }
 async function saveSettings() { await db.set('settings', app.settings); }
 
@@ -846,7 +849,7 @@ async function renderTrends(rangeArg) {
     tagRows.length ? h('table', {},
       h('thead', {}, h('tr', {}, h('th', { text: 'Tag' }), h('th', { class: 'num', text: 'Nights' }), h('th', { class: 'num', text: 'With' }), h('th', { class: 'num', text: 'Without' }))),
       h('tbody', {}, tagRows.map((r) => h('tr', {}, h('td', { text: r.tag }), h('td', { class: 'num', text: String(r.nWith) }), h('td', { class: 'num', text: pct(r.avgWith) }), h('td', { class: 'num', text: pct(r.avgWithout) })))),
-    ) : h('p', { class: 'muted', text: 'Tag nights (alcohol, late meal, congestion…) to compare them here.' }),
+    ) : h('p', { class: 'muted', text: 'Tag nights (late meal, congestion, slept on back…) to compare them here.' }),
     tagRows.length ? h('p', { class: 'hint', text: 'A pattern, not proof: few nights or nights that differ in other ways can mislead.' }) : null,
   );
   requestAnimationFrame(() => {
@@ -913,6 +916,21 @@ async function renderSettings() {
     } catch (e) { toast(e.message, 8000); }
   });
 
+  // the tag list offered on each night's page: tap a tag to take it off the list (nights already tagged keep it)
+  const tagChips = h('div', { class: 'chips' });
+  for (const t of s.tagSet) {
+    tagChips.append(h('button', { type: 'button', class: 'chip', 'aria-label': `Remove ${t} from the tag list`, onclick: async () => {
+      s.tagSet = s.tagSet.filter((x) => x !== t); await saveSettings();
+      toast(`Removed “${t}” from the list. Nights already tagged with it keep it.`); route();
+    } }, `${t} ×`));
+  }
+  const newTag = h('input', { type: 'text', placeholder: 'New tag', maxlength: 40, 'aria-label': 'New tag' });
+  const addTag = h('button', { type: 'button', class: 'small', onclick: async () => {
+    const t = newTag.value.trim().slice(0, 40);
+    if (!t || s.tagSet.includes(t)) return;
+    s.tagSet.push(t); await saveSettings(); route();
+  } }, 'Add');
+
   const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
   setView(
     h('h1', { text: 'Settings' }),
@@ -924,6 +942,12 @@ async function renderSettings() {
       h('label', { class: 'check', for: 'saver' }, saver, 'Battery saver: skip analysis when the room is quiet'),
       h('label', {}, 'Snoring clips kept per night'), clips,
       h('label', {}, 'Delete clips after (days)'), keep,
+    ),
+    h('h2', { text: 'Tags' }),
+    h('div', { class: 'card' },
+      h('p', { class: 'hint', text: 'The tags offered on each night’s page. Tap one to take it off the list.' }),
+      s.tagSet.length ? tagChips : h('p', { class: 'muted', text: 'No tags in the list.' }),
+      h('div', { class: 'row gap-top' }, newTag, addTag),
     ),
     h('h2', { text: 'Your data' }),
     h('div', { class: 'card' },
