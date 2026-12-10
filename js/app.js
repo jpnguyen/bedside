@@ -15,7 +15,7 @@ import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.12';
+export const VERSION = '0.1.13';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -225,7 +225,7 @@ function heroCard(days) {
   const band = sleepBand(day.totalSec, goal());
   const warns = diagnose(n).filter((d) => d.level === 'warn').length;
   const snore = daySnore(day); // bedside's own count when it recorded the night, as on the calendar
-  return h('a', { class: 'card span2', href: nightHref(n) },
+  return h('div', { class: 'card span2' }, h('a', { class: 'hero-link', href: nightHref(n) },
     h('div', { class: 'herorow' },
       ring({
         nightSec: day.nightSec, napSec: day.napSec, goal: goal(), band, center: hmm(day.totalSec), sub: isToday ? 'today' : shortDay(day.date),
@@ -244,7 +244,37 @@ function heroCard(days) {
       h('div', {}, h('b', { text: dur(n.monitoredSec) }), h('span', { text: n.source === 'imported' ? 'recorded (imported)' : 'recorded' })),
     ),
     warns ? h('p', { class: 'warn-line', text: warns === 1 ? `One thing worth a look: open the night.` : `${warns} things worth a look: open the night.` }) : null,
-  );
+  ), tagStrip(day, isToday));
+}
+
+/**
+ * One-tap tags for a day's night, right on Tonight. A tag goes on every night record of the day (a bedside recording
+ * and an imported one of the same night both get it), so both the sleep and the snoring comparisons see it.
+ */
+function tagStrip(day, isToday) {
+  const recs = day.records.filter((r) => !isNap(r));
+  const on = new Set(recs.flatMap((r) => r.tags || []));
+  const list = [...new Set([...app.settings.tagSet, ...on])];
+  if (!list.length) return null;
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tags for this night' });
+  for (const t of list) {
+    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': on.has(t) ? 'true' : 'false', text: t });
+    b.addEventListener('click', async () => {
+      const add = !on.has(t);
+      if (add) on.add(t); else on.delete(t);
+      b.setAttribute('aria-pressed', add ? 'true' : 'false');
+      for (const r of recs) {
+        const tags = new Set(r.tags || []);
+        if (add) tags.add(t); else tags.delete(t);
+        r.tags = [...tags];
+        await db.putNight(r);
+      }
+    });
+    chips.append(b);
+  }
+  return h('div', { class: 'tagstrip' },
+    h('div', { class: 'card-h' }, h('b', { text: isToday ? 'What applied last night?' : 'Tags for this night' }), h('a', { href: '#settings', text: 'Edit list' })),
+    chips);
 }
 
 /** The last 7 days (today included) as bars against the goal. */

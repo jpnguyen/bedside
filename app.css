@@ -212,6 +212,13 @@ details.checklist ul { margin: 0 0 8px; padding-left: 20px; line-height: 1.45; }
 .spark.sleep polyline { stroke: #2fc48a; }
 .spark.snore polyline { stroke: #ff7948; }
 .spark.neutral polyline { stroke: var(--text-2); }
+.hero-link { display: block; color: inherit; text-decoration: none; }
+/* one-tap tags on Tonight: a single scrolling row of chips */
+.tagstrip { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.tagstrip .card-h { margin-bottom: 6px; }
+.tagstrip .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -12px; padding: 0 12px 2px; }
+.tagstrip .chips::-webkit-scrollbar { display: none; }
+.tagstrip .chip { flex: none; }
 .rows a { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 44px; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; }
 .rows b { font-variant-numeric: tabular-nums; }
 .chips.five { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
