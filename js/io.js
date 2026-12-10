@@ -199,6 +199,7 @@ export const SETTING_RANGES = {
   gateDb: [0, 20, false],
   clipsPerNight: [0, 50, true],
   clipDays: [1, 3650, true],
+  sleepGoal: [6, 9, false],
 };
 const MAX_TAG = 40;
 const cleanTags = (v, max) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string').map((x) => x.trim().slice(0, MAX_TAG)).filter(Boolean))].slice(0, max) : null);

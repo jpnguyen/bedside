@@ -77,20 +77,42 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .seg button { border: 0; border-radius: 0; min-height: 44px; min-width: 44px; background: transparent; color: var(--text-2); }
 .seg button[aria-pressed=true] { background: #3a3a3a; color: var(--text); font-weight: 600; }
 
-/* calendar: one month as a 7-column grid; a bar runs to 12 hours */
+/* sleep bands and snoring steps: the numbers and why these colours are in js/bands.js */
+.b-short { --fill: #e76624; }
+.b-low, .b-long { --fill: #ffd23f; }
+.b-ok { --fill: #2fc48a; }
+.s1 { --fill: #8d2f04; --ink: #efefef; }
+.s2 { --fill: #b84006; --ink: #efefef; }
+.s3 { --fill: #e55108; }
+.s4 { --fill: #ff7948; }
+.s5 { --fill: #fdb399; }
+.key.fill { background: var(--fill); }
+.key.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-2); }
+.band-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--text); }
+.band-tag i { width: 10px; height: 10px; border-radius: 50%; background: var(--fill); flex: none; }
+.band-line { margin: 10px 0 0; }
+/* days by band: one bar split into the bands' shares, 2px apart */
+.split { display: flex; gap: 2px; height: 14px; margin: 10px 0 4px; }
+.split i { display: block; height: 100%; background: var(--fill); }
+.split i:first-child { border-radius: 4px 0 0 4px; }
+.split i:last-child { border-radius: 0 4px 4px 0; }
+.split i:only-child { border-radius: 4px; }
+
+/* calendar: one month as a 7-column grid, each day filled by its band (or snoring step) */
 .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
 .cal .dow { font-size: 0.7rem; color: var(--text-2); text-align: center; padding: 2px 0; }
-.cal .day { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 50px; padding: 4px 2px; border-radius: 8px; background: #121212; color: var(--text-2); text-decoration: none; }
-.cal .day.has { background: var(--surface); color: var(--text); border: 1px solid var(--line); }
-.cal a.day:hover, .cal a.day:focus-visible { border-color: var(--text-2); }
+.cal .day { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 50px; padding: 4px 2px; border-radius: 8px; background: #121212; color: var(--text-2); text-decoration: none; border: 1px solid transparent; }
+.cal .day.has { background: var(--surface); color: var(--text); border-color: var(--line); }
+.cal .day.fill { background: var(--fill); color: var(--ink, #0b0b0b); border-color: transparent; }
+.cal a.day:hover { border-color: var(--text-2); }
+.cal a.day.fill:hover { filter: brightness(1.12); }
 .cal .day.future { opacity: 0.35; }
-.cal .day.today { outline: 1px solid var(--text-2); outline-offset: -1px; }
+.cal .day.today { outline: 2px solid var(--text); outline-offset: 0; }
 .cal .d { font-size: 0.68rem; color: var(--text-2); }
-.cal b { font-size: 0.82rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.cal .bar { display: flex; gap: 1px; width: 100%; height: 4px; background: #2c2c2c; border-radius: 2px; overflow: hidden; margin-top: auto; }
-.cal .bar i { display: block; height: 100%; }
-.cal .bar i.n { background: #338ced; }
-.cal .bar i.p { background: #00a888; }
+.cal .fill .d { color: inherit; }
+.cal b { font-size: 0.82rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.cal .nap-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.cal-legend { padding: 0 0 4px; }
 
 /* charts */
 .chart { position: relative; background: var(--surface); border-radius: 12px; padding: 8px 8px 4px; margin: 8px 0; }
@@ -101,6 +123,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .key { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .key-line { height: 0; width: 14px; border-top: 2px solid; border-radius: 0; background: none !important; }
 .key-hatch { background: repeating-linear-gradient(45deg, #383838 0 2px, #555 2px 3px); }
+.key-thin { height: 5px; }
+.key-dashed { border-top-style: dashed; }
 .tip { position: absolute; z-index: 5; min-width: 150px; background: #2a2a2a; border: 1px solid #444; border-radius: 8px; padding: 6px 8px; font-size: 0.8rem; color: var(--text); pointer-events: none; }
 .tip-h { font-weight: 600; margin-bottom: 2px; }
 

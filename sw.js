@@ -1,7 +1,7 @@
 // sw.js: offline support. Caches the app's own files (including the sound model) on install,
 // then serves them from the cache. It never contacts any other site.
 
-const VERSION = 'bedside-v0.1.7';
+const VERSION = 'bedside-v0.1.8';
 const FILES = [
   './',
   'index.html',
@@ -23,6 +23,7 @@ const FILES = [
   'js/io.js',
   'js/stats.js',
   'js/sleep.js',
+  'js/bands.js',
   'js/charts.js',
   'vendor/tf.min.js',
   'model/yamnet/model.json',

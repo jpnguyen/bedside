@@ -24,6 +24,7 @@ Snore tracking that stays on your phone. A small web app: add it to your Home Sc
 - Missed nights and naps can be added by hand (times only, marked as entered by hand).
 - Sleep per day = the night that ended that morning + that day's naps; time two records share (two apps recording the same night) counts once.
 - Nights opens on a calendar (sleep, night only, or snoring per day). Trends adds sleep per day over time, a 24-hour sleep diary (one row per day, 18:00 to 18:00, with average bedtime, wake time and how much wake time varies), and sleep by weekday. Trend lines break after a week with no data instead of joining across it.
+- A sleep goal (Settings; default 7 h, 6 to 9 h) colours each day: under 6 h short (orange), 6 h up to the goal a bit short (yellow), the goal to 9 h on target (green), over 9 h long (yellow). The colours show in the calendar, the Tonight and day cards, the sleep charts and the diary, and Trends counts the days in each band. The snoring calendar shades each night from dark (under 5%) to light (30% or more). Every coloured cell keeps its number and every view has a legend, so colour is never the only cue; the colours were checked for colour-blind and normal vision.
 
 ## Using it on an iPhone
 

@@ -12,6 +12,7 @@ import {
   bedTimes, inBedSec, timesEdited, dayKeyOf, sleepDays, unionSec, diaryRows, regularity, clockFrom6pm, byWeekdaySleep, weekendSplit,
   manualId, manualRecord, checkTimes, isSnoreNight, parseKey,
 } from '../js/sleep.js';
+import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText } from '../js/bands.js';
 
 const out = document.getElementById('out');
 const results = { pass: 0, fail: 0, failures: [], bench: null };
@@ -524,6 +525,32 @@ async function unit() {
     ok(/both/.test(checkTimes(NaN, s, 'night', now)), 'missing');
   });
 
+  await test('bands: sleep judged against the goal to the minute, as shown', () => {
+    const H = 3600;
+    ok(sleepBand(5 * H + 59 * 60, 7) === 'short', '5:59 short');
+    ok(sleepBand(6 * H, 7) === 'low', '6:00 a bit short');
+    ok(sleepBand(6 * H + 59 * 60 + 31, 7) === 'ok', '6:59:31 shows as 7:00, so on target');
+    ok(sleepBand(9 * H, 7) === 'ok' && sleepBand(9 * H + 60, 7) === 'long', '9:00 on target, 9:01 long');
+    ok(sleepBand(NaN, 7) === null && sleepBand(null, 7) === null, 'no number, no band');
+    ok(goalOf(undefined) === 7 && goalOf(12) === 9 && goalOf(3) === 6 && goalOf('8') === 7, 'goal kept to 6–9');
+    ok(longFrom(7) === 9 && longFrom(8.5) === 9.5, 'long starts at 9 h or an hour past the goal');
+    ok(sleepBand(9.25 * H, 8.5) === 'ok' && sleepBand(8.25 * H, 8.5) === 'low', 'a later goal moves the bands');
+    ok(bandRanges(7.5).low === '6 h – 7 h 30' && bandRanges(7).ok === '7 h – 9 h', 'ranges as text');
+    ok(bandLegend(6).map((b) => b.band).join() === 'short,ok,long', 'a 6 h goal leaves no room for a bit short');
+    ok(hoursText(6.5) === '6 h 30' && hoursText(9) === '9 h', 'hours text');
+    const c = bandCounts([{ totalSec: 5 * H }, { totalSec: 7.5 * H }, { totalSec: 8 * H }, { totalSec: 10 * H }], 7);
+    ok(c.short === 1 && c.ok === 2 && c.long === 1 && c.low === 0 && c.n === 4, 'counts');
+  });
+  await test('bands: snoring steps, and the goal setting checked like the others', () => {
+    ok(snoreStep(0) === 1 && snoreStep(4.94) === 1, 'under 5%');
+    ok(snoreStep(4.96) === 2, '4.96 shows as 5.0%, so step 2');
+    ok(snoreStep(19.9) === 3 && snoreStep(20) === 4 && snoreStep(30) === 5 && snoreStep(95) === 5, 'steps');
+    ok(snoreStep(NaN) === null && snoreStep(undefined) === null, 'none');
+    const D = { ...DEFAULTS, sleepGoal: 7, tagSet: ['a'] };
+    ok(sanitizeSettings({ sleepGoal: 7.5 }, D).sleepGoal === 7.5, 'kept');
+    ok(sanitizeSettings({ sleepGoal: 12 }, D).sleepGoal === 7 && sanitizeSettings({ sleepGoal: '8' }, D).sleepGoal === 7, 'out of range or a string falls back');
+  });
+
   await test('app page carries a strict Content Security Policy', async () => {
     const html = await (await fetch('../index.html')).text();
     const m = html.match(/Content-Security-Policy" content="([^"]+)"/);
@@ -542,7 +569,7 @@ async function unit() {
     ok(html.indexOf('Content-Security-Policy') < Math.min(...['<script', '<link'].map((s) => (html.indexOf(s) < 0 ? Infinity : html.indexOf(s)))), 'CSP comes before any script or stylesheet');
   });
   await test('no source file references an outside address', async () => {
-    const files = ['../index.html', '../sw.js', '../manifest.webmanifest', ...['app', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf'].map((f) => `../js/${f}.js`)];
+    const files = ['../index.html', '../sw.js', '../manifest.webmanifest', ...['app', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf', 'sleep', 'bands', 'diagnose'].map((f) => `../js/${f}.js`)];
     for (const f of files) {
       const t = await (await fetch(f)).text();
       const hits = (t.match(/https?:\/\/[^\s'"`)]+/g) || []).filter((u) => u !== 'http://www.w3.org/2000/svg');
@@ -553,7 +580,7 @@ async function unit() {
     const sw = await (await fetch('../sw.js')).text();
     const list = JSON.parse('[' + sw.match(/const FILES = \[([\s\S]*?)\];/)[1].replace(/'/g, '"').replace(/,\s*$/, '') + ']');
     for (const f of list) { const r = await fetch('../' + (f === './' ? '' : f), { method: 'HEAD' }); ok(r.ok, 'missing ' + f); }
-    for (const js of ['app', 'diagnose', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf']) ok(list.includes(`js/${js}.js`), 'not cached: ' + js);
+    for (const js of ['app', 'diagnose', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf', 'sleep', 'bands']) ok(list.includes(`js/${js}.js`), 'not cached: ' + js);
   });
 }
 

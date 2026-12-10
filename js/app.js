@@ -13,8 +13,9 @@ import {
 import { DEFAULTS, rescore } from './night.js';
 import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
+import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.7';
+export const VERSION = '0.1.8';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -25,6 +26,7 @@ const SETTING_DEFAULTS = {
   clipsPerNight: 12,
   clipDays: 30,
   tagSet: ['Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise', 'Weekend'],
+  sleepGoal: GOAL_DEFAULT, // hours a day; colours the calendar, charts and cards (js/bands.js)
 };
 // the list before 0.1.7: a phone that still has exactly this list stored gets the new one
 const OLD_TAG_SET = ['Alcohol', 'Late meal', 'Congested', 'Allergies', 'Slept on back', 'Very tired', 'Exercise', 'Weekend'];
@@ -80,6 +82,12 @@ const hmm = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 
 const toInput = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const fromInput = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime() : NaN; };
 const nightHref = (n) => '#night/' + encodeURIComponent(n.id);
+const goal = () => goalOf(app.settings.sleepGoal);
+/** A coloured dot + the band's name and hours for an amount of sleep, e.g. "● On target · 7 h – 9 h"; null when none. */
+function bandTag(sec) {
+  const b = sleepBand(sec, goal());
+  return b ? h('span', { class: 'band-tag b-' + b }, h('i'), `${BAND_NAMES[b]} · ${bandRanges(goal())[b]}`) : null;
+}
 
 // ---------- settings ----------
 async function loadSettings() {
@@ -166,6 +174,7 @@ function lastNightCard(n) {
     h('div', { class: 'tiles' },
       tile(dur(inBedSec(n)), bedWord(n)), tile(pct(n.snorePct), 'snoring'), tile(dur(n.monitoredSec), 'recorded'),
     ),
+    isNap(n) ? null : h('p', { class: 'band-line' }, bandTag(inBedSec(n))),
     warns ? h('p', { class: 'warn-line', text: warns === 1 ? `One thing worth a look: open the ${what(n)}.` : `${warns} things worth a look: open the ${what(n)}.` }) : null,
   );
 }
@@ -188,6 +197,7 @@ function todayCard(all) {
       tile(d && d.hasNight ? dur(d.nightSec) : '–', 'last night'),
       tile(naps.length ? dur(d.napSec) : '–', naps.length ? `${naps.length} nap${naps.length === 1 ? '' : 's'}` : 'naps'),
     ),
+    d ? h('p', { class: 'band-line' }, bandTag(d.totalSec)) : null,
     naps.length ? h('ul', { class: 'list' }, naps.map((n) => h('li', {}, h('a', { href: nightHref(n) },
       h('span', {}, `Nap ${hm(bedTimes(n).start)} – ${hm(bedTimes(n).end)}`, isManual(n) ? h('span', { class: 'badge', text: 'by hand' }) : null),
       h('small', { text: dur(inBedSec(n)) }),
@@ -455,11 +465,18 @@ function calendar(all, mode) {
     return { num: d.totalSec / 3600, text: hmm(d.totalSec), night: d.nightSec, nap: d.napSec };
   };
   const hint = {
-    sleep: 'Each day: the night that ended that morning + that day’s naps (time in bed). The bar runs to 12 hours: blue = night, teal = naps.',
-    night: 'Each day: time in bed for the night that ended that morning. The bar runs to 12 hours.',
+    sleep: `Each day: the night that ended that morning + that day’s naps (time in bed), coloured against your ${hoursText(goal())} goal (change it in Settings).`,
+    night: `Each day: time in bed for the night that ended that morning, coloured against your ${hoursText(goal())} goal (change it in Settings).`,
     snoring: 'Each day: snoring in the night that ended that morning. bedside’s count when it recorded the night, otherwise the imported app’s (not the same scale).',
   }[mode];
-  const kids = [h('p', { class: 'hint', text: hint })];
+  const keys = h('div', { class: 'legend cal-legend' });
+  const addKey = (cls, label) => keys.append(h('span', {}, h('i', { class: 'key ' + cls }), label));
+  if (mode === 'snoring') SNORE_RANGES.forEach((r, i) => addKey(`fill s${i + 1}`, r));
+  else {
+    for (const b of bandLegend(goal())) addKey('fill b-' + b.band, `${b.name} (${b.range})`);
+    if (mode === 'sleep') addKey('dot', 'nap that day');
+  }
+  const kids = [h('p', { class: 'hint', text: hint }), keys];
   let m = 0;
   for (; m < months; m++) {
     const first = new Date(today.getFullYear(), today.getMonth() - m, 1);
@@ -467,6 +484,7 @@ function calendar(all, mode) {
     const y = first.getFullYear(), mo = first.getMonth();
     const n = new Date(y, mo + 1, 0).getDate();
     const vals = [];
+    let onTarget = 0;
     const cells = WEEKDAYS.map((w) => h('span', { class: 'dow', text: w }));
     for (let i = 0; i < first.getDay(); i++) cells.push(h('span', { class: 'pad' }));
     for (let day = 1; day <= n; day++) {
@@ -477,23 +495,19 @@ function calendar(all, mode) {
       const cls = 'day' + (date > today ? ' future' : '') + (date.getTime() === today.getTime() ? ' today' : '');
       if (!v) { cells.push(h('span', { class: cls }, h('span', { class: 'd', text: String(day) }))); continue; }
       vals.push(v.num);
-      const bar = v.night === undefined ? null : h('span', { class: 'bar' });
-      if (bar) {
-        for (const [c, sec] of [['n', v.night], ['p', v.nap]]) {
-          if (!(sec > 0)) continue;
-          const seg = h('i', { class: c });
-          seg.style.width = Math.min(100, (sec / 43200) * 100).toFixed(1) + '%'; // set through the style object (security policy)
-          bar.append(seg);
-        }
-      }
-      const label = `${dayLabel(date.getTime())}: ` + (mode === 'snoring' ? `snoring ${v.text}` : `${dur(mode === 'night' ? d.nightSec : d.totalSec)} ${mode === 'night' ? 'in bed' : 'sleep'}`) + (mode === 'sleep' && d.naps ? `, ${d.naps} nap${d.naps === 1 ? '' : 's'}` : '');
-      cells.push(h('a', { class: cls + ' has' + (d.naps && mode === 'sleep' ? ' napped' : ''), href: '#day/' + key, 'aria-label': label },
-        h('span', { class: 'd', text: String(day) }), h('b', { text: v.text }), bar));
+      const band = mode === 'snoring' ? null : sleepBand(v.num * 3600, goal());
+      if (band === 'ok') onTarget++;
+      const fill = mode === 'snoring' ? 's' + snoreStep(v.num) : 'b-' + band;
+      const napped = mode === 'sleep' && d.naps > 0;
+      const label = `${dayLabel(date.getTime())}: ` + (mode === 'snoring' ? `snoring ${v.text}, ${SNORE_RANGES[snoreStep(v.num) - 1]}`
+        : `${dur(mode === 'night' ? d.nightSec : d.totalSec)} ${mode === 'night' ? 'in bed' : 'sleep'}, ${BAND_NAMES[band].toLowerCase()}`) + (napped ? `, ${d.naps} nap${d.naps === 1 ? '' : 's'}` : '');
+      cells.push(h('a', { class: `${cls} has fill ${fill}`, href: '#day/' + key, 'aria-label': label },
+        h('span', { class: 'd', text: String(day) }), h('b', { text: v.text }), napped ? h('i', { class: 'nap-dot' }) : null));
     }
     const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
     const summary = !vals.length ? 'Nothing recorded'
       : mode === 'snoring' ? `${vals.length} night${vals.length === 1 ? '' : 's'} · average ${pct(avg)}`
-        : `${vals.length} ${mode === 'night' ? 'night' : 'day'}${vals.length === 1 ? '' : 's'} · average ${dur(avg * 3600)}`;
+        : `${vals.length} ${mode === 'night' ? 'night' : 'day'}${vals.length === 1 ? '' : 's'} · average ${dur(avg * 3600)} · ${onTarget} on target`;
     kids.push(h('h2', { text: first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) }),
       h('p', { class: 'muted', text: summary }), h('div', { class: 'cal' }, cells));
   }
@@ -682,6 +696,7 @@ async function renderDay(key) {
       tile(d && d.hasNight ? dur(d.nightSec) : '–', 'night'),
       tile(d && d.naps ? dur(d.napSec) : '–', d && d.naps ? `${d.naps} nap${d.naps === 1 ? '' : 's'}` : 'naps'),
     ),
+    d ? h('p', { class: 'band-line' }, bandTag(d.totalSec)) : null,
     h('p', { class: 'hint', text: 'A day = the night that ended that morning + that day’s naps, as time in bed. Time two records share (two apps recording the same night) counts once.' }),
     recs.length ? recs.map(recordCard) : h('p', { class: 'muted', text: 'Nothing recorded for this day.' }),
     h('p', {}, h('a', { href: '#add/night', text: 'Add a missed night or nap' })),
@@ -809,8 +824,20 @@ async function renderTrends(rangeArg) {
   const rows = diaryRows(all, lastDay, rowCount);
   const rowKeys = new Set(rows.map((r) => r.key));
   const reg = regularity(sleepDays(all).filter((d) => rowKeys.has(d.key)));
-  const split = weekendSplit(sdays);
+  const wkend = weekendSplit(sdays);
   const sleepChartBox = h('div'), diary = h('div'), wkSleep = h('div');
+  const counts = bandCounts(sdays, goal());
+  const split = h('div', { class: 'split', role: 'img', 'aria-label': 'Days by band: ' + BANDS.filter((b) => counts[b]).map((b) => `${BAND_NAMES[b]} ${counts[b]}`).join(', ') });
+  const splitKey = h('div', { class: 'legend' });
+  for (const b of BANDS) {
+    if (!counts[b]) continue;
+    const seg = h('i', { class: 'b-' + b });
+    seg.style.flexGrow = String(counts[b]); // set through the style object (security policy)
+    split.append(seg);
+    splitKey.append(h('span', {}, h('i', { class: 'key fill b-' + b }), `${BAND_NAMES[b]} ${Math.round((counts[b] / counts.n) * 100)}% (${counts[b]})`));
+  }
+  const byKey = new Map(sleepDays(all).map((d) => [d.key, d]));
+  const bandOf = (k) => { const d = byKey.get(k); return d ? sleepBand(d.totalSec, goal()) : null; };
 
   // snoring: recorded and imported nights only (not naps, not hand entries)
   const nights = recs.filter(isSnoreNight);
@@ -833,12 +860,13 @@ async function renderTrends(rangeArg) {
       tile(String(sum.days), sum.days === 1 ? 'day with sleep' : 'days with sleep'),
       tile(sum.napDays ? hrs(sum.avgNapMin / 60) : '–', sum.napDays ? `avg naps (${sum.napDays} day${sum.napDays === 1 ? '' : 's'})` : 'naps'),
     ),
+    h('h2', { text: `Days against your ${hoursText(goal())} goal` }), split, splitKey,
     h('h2', { text: 'Sleep per day' }), sleepChartBox,
     h('p', { class: 'hint', text: 'A day = the night that ended that morning + that day’s naps. It’s time in bed, so it includes falling asleep and any time awake; days with nothing recorded are left out, not counted as zero.' }),
     h('h2', { text: `Sleep diary (${rowCount} days)` }), diary,
     reg.n ? h('p', { class: 'muted', text: `Over these ${reg.n} night${reg.n === 1 ? '' : 's'}: usually in bed ${clockFrom6pm(reg.bedMin)}, up ${clockFrom6pm(reg.wakeMin)}${spread}.` }) : null,
     h('h2', { text: 'Sleep by weekday' }), wkSleep,
-    split.weekend.n && split.weekdays.n ? h('p', { class: 'muted', text: `Weekends (Sat and Sun, after Friday and Saturday nights): ${hrs(split.weekend.avg)} a day over ${split.weekend.n} days. Mon–Fri: ${hrs(split.weekdays.avg)} over ${split.weekdays.n} days.` }) : null,
+    wkend.weekend.n && wkend.weekdays.n ? h('p', { class: 'muted', text: `Weekends (Sat and Sun, after Friday and Saturday nights): ${hrs(wkend.weekend.avg)} a day over ${wkend.weekend.n} days. Mon–Fri: ${hrs(wkend.weekdays.avg)} over ${wkend.weekdays.n} days.` }) : null,
     h('h2', { text: 'Snoring' }),
     nights.length ? h('div', { class: 'tiles' }, tile(String(hd.count), 'nights'), tile(pct(hd.avgPct), 'avg snoring'), tile(Number.isFinite(hd.avgHours) ? hd.avgHours.toFixed(1) + ' h' : '–', 'avg recorded')) : null,
     nights.length ? h('h2', { text: 'Snoring per night' }) : h('p', { class: 'muted', text: 'No recorded nights in this range.' }), trend,
@@ -853,9 +881,12 @@ async function renderTrends(rangeArg) {
     tagRows.length ? h('p', { class: 'hint', text: 'A pattern, not proof: few nights or nights that differ in other ways can mislead.' }) : null,
   );
   requestAnimationFrame(() => {
-    sleepTrendChart(sleepChartBox, sdays);
-    diaryChart(diary, rows);
-    weekdayChart(wkSleep, byWeekdaySleep(sdays), HOURS);
+    sleepTrendChart(sleepChartBox, sdays, { goal: goal() });
+    diaryChart(diary, rows, { bandOf, goal: goal() });
+    weekdayChart(wkSleep, byWeekdaySleep(sdays), {
+      ...HOURS, colorOf: (avg) => BAND_COLORS[sleepBand(avg * 3600, goal())],
+      legend: [{ label: 'bar colour = the band of that weekday’s average', color: '#9c9c9c' }],
+    });
     if (nights.length) { trendChart(trend, nights, bySource); weekdayChart(wk, byWeekday(nights)); }
   });
 }
@@ -876,6 +907,13 @@ async function renderSettings() {
   thr.addEventListener('change', async () => { s.threshold = Math.round(Number(thr.value) * 100) / 100; await saveSettings(); toast('Saved. Applies from the next night.'); });
   const frameIds = await db.frameIds();
   const rescoreBtn = frameIds.length ? h('button', { type: 'button', class: 'small', onclick: async () => { if ((await rescoreAll(s.threshold)) !== null) route(); } }, 'Re-score saved nights at this threshold') : null;
+
+  const goalSel = h('select', { id: 'goal', 'aria-label': 'Sleep goal' });
+  for (let g = 6; g <= 9; g += 0.5) goalSel.append(h('option', { value: String(g), text: hoursText(g) + (g === GOAL_DEFAULT ? ' (default)' : '') }));
+  goalSel.value = String(goal());
+  goalSel.addEventListener('change', async () => { s.sleepGoal = goalOf(Number(goalSel.value)); await saveSettings(); toast('Saved.'); route(); });
+  const goalHint = h('div', { class: 'legend' });
+  for (const b of bandLegend(goal())) goalHint.append(h('span', {}, h('i', { class: 'key fill b-' + b.band }), `${b.name} (${b.range})`));
 
   const saver = h('input', { type: 'checkbox', id: 'saver' });
   saver.checked = s.batterySaver !== false;
@@ -934,6 +972,10 @@ async function renderSettings() {
   const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
   setView(
     h('h1', { text: 'Settings' }),
+    h('div', { class: 'card' },
+      h('label', { for: 'goal' }, 'Sleep goal a day'), goalSel,
+      h('p', { class: 'hint', text: 'Days are coloured by how their sleep compares with it, in the calendar, the charts and the cards:' }), goalHint,
+    ),
     h('div', { class: 'card' },
       h('label', {}, 'Snore threshold: ', thrLabel),
       thr,
