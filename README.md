@@ -33,7 +33,7 @@ Snore tracking that stays on your phone. A small web app: add it to your Home Sc
 2. At bedtime: phone plugged in, by the bed; Sleep Focus on; tap **Start night**. The screen goes black but stays on (Screen Wake Lock, iOS 16.4+ in Safari and iOS 18.4+ for Home Screen apps).
 3. **Don't lock the phone.** iOS mutes a web page's microphone when the page is hidden. bedside marks any such gap and doesn't count it.
 4. In the morning, tap the screen and **hold "Hold to stop"** for 2 seconds.
-5. Your nights live only on the phone, and deleting bedside from the Home Screen can delete them. Now and then, Settings → **Back up (JSON)** opens the share menu: save the file somewhere off the phone (Files → a cloud drive, AirDrop to a Mac…). Tonight and Settings show the date of the last backup, how many days ago it was and how many nights have been added since. Restore a backup in Settings on any device to see your nights there.
+5. Your nights live only on the phone, and deleting bedside from the Home Screen can delete them. Now and then, Settings → **Back up now** opens the share menu: save the file somewhere off the phone (Files → a cloud drive, AirDrop to a Mac…). Tonight and Settings show the date of the last backup, how many days ago it was and how many nights have been added since. Restore a backup in Settings on any device to see your nights there.
 
 ## Limits
 

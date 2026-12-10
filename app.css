@@ -223,4 +223,42 @@ details.checklist ul { margin: 0 0 8px; padding-left: 20px; line-height: 1.45; }
 .card > .hint, .card > p.note { margin: 8px 0 0; }
 .backup-line { margin: 14px 2px 4px; }
 .backup-line a { color: var(--text-2); text-underline-offset: 3px; }
-.backup-when { margin: 16px 0 8px; }
+
+/* settings (0.1.11): one setting per row, name on the left and control on the right */
+input[type=range], input[type=checkbox] { accent-color: var(--accent); }
+::placeholder { color: var(--text-2); opacity: 1; }
+.set-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; margin: 0; border-top: 1px solid var(--line); }
+.card-h + .set-row { border-top: 0; }
+.set-row .what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.set-row .what small { color: var(--text-2); font-size: 0.8rem; line-height: 1.35; }
+.set-row b.val { font-variant-numeric: tabular-nums; }
+.set-row select, .set-row button, .set-row .btn, .set-row .switch { flex: none; }
+.ends { display: flex; justify-content: space-between; gap: 8px; font-size: 0.78rem; color: var(--text-2); margin: 2px 0 8px; }
+/* a checkbox drawn as a switch */
+.switch { appearance: none; -webkit-appearance: none; width: 52px; height: 32px; margin: 0; border-radius: 16px; background: #2c2c2c; border: 1px solid #6a6a6a; position: relative; cursor: pointer; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #efefef; transition: left 0.15s; }
+.switch:checked { background: var(--accent-fill); border-color: var(--accent-fill); }
+.switch:checked::after { left: 23px; }
+/* number fields with their unit beside them */
+.field label { margin: 0 0 4px; font-size: 0.85rem; color: var(--text-2); }
+.unit { display: flex; align-items: center; gap: 8px; }
+.unit input { width: 100%; min-width: 0; min-height: 44px; font-variant-numeric: tabular-nums; }
+.unit span { color: var(--text-2); font-size: 0.85rem; }
+.card .grid2 { margin: 0; }
+.grid2 > button, .grid2 > .btn { width: 100%; }
+/* a file picker that looks like the other buttons: the real input stays inside the label, hidden from sight only */
+label.file { position: relative; margin: 0; }
+.file input[type=file] { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; opacity: 0; overflow: hidden; clip-path: inset(50%); }
+.file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chip .x { color: var(--text-2); margin-left: 8px; font-size: 1.05rem; line-height: 1; }
+input.grow { flex: 1; min-width: 0; }
+.lead { margin: 0 0 10px; }
+.mini.flat { margin: 0; padding: 0; border: 0; }
+/* fold-away text, like the bedtime checklist on Tonight */
+details.more { margin: 6px 0 0; font-size: 0.88rem; color: var(--text-2); }
+details.more summary { min-height: 44px; display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text); list-style: none; }
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary::before { content: "▸"; color: var(--text-2); width: 10px; }
+details.more[open] summary::before { content: "▾"; }
+details.more p { margin: 0 0 10px; }
+details.more.quiet summary { color: var(--text-2); }

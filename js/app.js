@@ -15,7 +15,7 @@ import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.10';
+export const VERSION = '0.1.11';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -1035,48 +1035,60 @@ async function renderSettings() {
   try { est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; } catch { est = null; }
   let persisted = null;
   try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null; } catch { persisted = null; }
+  const saved = () => toast('Saved.');
+  // one setting per row: its name (and a line of help) on the left, the control on the right
+  const what = (name, help) => h('span', { class: 'what' }, name, help ? h('small', { text: help }) : null);
+  const cardH = (title, side) => h('div', { class: 'card-h' }, h('h2', { text: title }), side ? h('span', { text: side }) : null);
+  const more = (summary, ...paras) => h('details', { class: 'more' }, h('summary', { text: summary }), ...paras.map((t) => (typeof t === 'string' ? h('p', { text: t }) : t)));
+  // a file picker that looks like the other buttons: the real input sits inside the label, hidden from sight only
+  const filePick = (text, input) => h('label', { class: 'btn file' }, text, input);
 
   const p100 = (v) => Math.round(v * 100) + '%';
-  const thr = h('input', { type: 'range', min: 0.2, max: 0.9, step: 0.05, value: s.threshold, 'aria-label': 'Snore threshold' });
-  const thrLabel = h('span', { text: p100(s.threshold) });
+  const thr = h('input', { type: 'range', id: 'thr', min: 0.2, max: 0.9, step: 0.05, value: s.threshold });
+  const thrLabel = h('b', { class: 'val', text: p100(s.threshold) });
   thr.addEventListener('input', () => { thrLabel.textContent = p100(Number(thr.value)); });
-  thr.addEventListener('change', async () => { s.threshold = Math.round(Number(thr.value) * 100) / 100; await saveSettings(); toast('Saved. Applies from the next night.'); });
+  thr.addEventListener('change', async () => { s.threshold = Math.round(Number(thr.value) * 100) / 100; await saveSettings(); toast('Saved. Applies from the next night.'); route(); });
   const frameIds = await db.frameIds();
-  const rescoreBtn = frameIds.length ? h('button', { type: 'button', class: 'small', onclick: async () => { if ((await rescoreAll(s.threshold)) !== null) route(); } }, 'Re-score saved nights at this threshold') : null;
+  const rescoreBtn = frameIds.length ? h('button', { type: 'button', class: 'small', onclick: async () => { if ((await rescoreAll(s.threshold)) !== null) route(); } }, `Re-score saved nights at ${p100(s.threshold)}`) : null;
 
-  const goalSel = h('select', { id: 'goal', 'aria-label': 'Sleep goal' });
+  const goalSel = h('select', { id: 'goal' });
   for (let g = 6; g <= 9; g += 0.5) goalSel.append(h('option', { value: String(g), text: hoursText(g) + (g === GOAL_DEFAULT ? ' (default)' : '') }));
   goalSel.value = String(goal());
-  goalSel.addEventListener('change', async () => { s.sleepGoal = goalOf(Number(goalSel.value)); await saveSettings(); toast('Saved.'); route(); });
-  const goalHint = h('div', { class: 'legend' });
-  for (const b of bandLegend(goal())) goalHint.append(h('span', {}, h('i', { class: 'key fill b-' + b.band }), `${b.name} (${b.range})`));
+  goalSel.addEventListener('change', async () => { s.sleepGoal = goalOf(Number(goalSel.value)); await saveSettings(); saved(); route(); });
+  const goalKey = h('div', { class: 'legend' });
+  for (const b of bandLegend(goal())) goalKey.append(h('span', {}, h('i', { class: 'key fill b-' + b.band }), `${b.name} (${b.range})`));
 
-  const saver = h('input', { type: 'checkbox', id: 'saver' });
+  const saver = h('input', { type: 'checkbox', id: 'saver', class: 'switch', role: 'switch' });
   saver.checked = s.batterySaver !== false;
-  saver.addEventListener('change', async () => { s.batterySaver = saver.checked; await saveSettings(); });
+  saver.addEventListener('change', async () => { s.batterySaver = saver.checked; await saveSettings(); saved(); });
 
-  const clips = h('input', { type: 'number', min: 0, max: 40, value: s.clipsPerNight, 'aria-label': 'Clips per night' });
-  clips.addEventListener('change', async () => { s.clipsPerNight = Math.max(0, Math.min(40, Math.round(Number(clips.value) || 0))); clips.value = s.clipsPerNight; await saveSettings(); });
-  const keep = h('input', { type: 'number', min: 1, max: 3650, value: s.clipDays, 'aria-label': 'Keep clips for days' });
-  keep.addEventListener('change', async () => { s.clipDays = Math.max(1, Math.min(3650, Math.round(Number(keep.value) || 30))); keep.value = s.clipDays; await saveSettings(); });
+  const clips = h('input', { type: 'number', id: 'clips', inputmode: 'numeric', min: 0, max: 40, value: s.clipsPerNight });
+  clips.addEventListener('change', async () => { s.clipsPerNight = Math.max(0, Math.min(40, Math.round(Number(clips.value) || 0))); clips.value = s.clipsPerNight; await saveSettings(); saved(); });
+  const keep = h('input', { type: 'number', id: 'keep', inputmode: 'numeric', min: 1, max: 3650, value: s.clipDays });
+  keep.addEventListener('change', async () => { s.clipDays = Math.max(1, Math.min(3650, Math.round(Number(keep.value) || 30))); keep.value = s.clipDays; await saveSettings(); saved(); });
 
-  const impFile = h('input', { type: 'file', accept: '.csv,text/csv', 'aria-label': 'Export file from another app' });
+  const impFile = h('input', { type: 'file', accept: '.csv,text/csv', 'aria-label': 'Import a CSV file from another app' });
   impFile.addEventListener('change', async () => {
     const f = impFile.files && impFile.files[0];
+    impFile.value = ''; // so picking the same file again (after a cancel) still works
     if (!f) return;
     if (f.size > 20 * 1024 * 1024) { toast('That file is too large to import.'); return; }
     try {
       const { nights: imported, skipped } = parseImport(await f.text());
       const have = new Map((await db.allNights()).map((n) => [n.id, n]));
+      const fresh = imported.filter((n) => !have.has(n.id)).length;
+      const again = imported.length - fresh;
+      if (!confirm(`Import ${imported.length} night${imported.length === 1 ? '' : 's'} from this file?` + (again ? ` ${fresh} new; ${again} already here are updated and keep your tags, notes and ratings.` : '') + (skipped ? ` ${skipped} rows can’t be read and will be skipped.` : ''))) return;
       await db.putNights(imported.map((n) => mergeImported(have.get(n.id), n)));
       toast(`Imported ${imported.length} nights` + (skipped ? ` (${skipped} rows skipped)` : '') + '.', 6000);
       route();
     } catch (e) { toast(e.message, 8000); }
   });
 
-  const restore = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Backup file' });
+  const restore = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Restore from a backup file' });
   restore.addEventListener('change', async () => {
     const f = restore.files && restore.files[0];
+    restore.value = ''; // so picking the same file again (after a cancel) still works
     if (!f) return;
     if (f.size > 200 * 1024 * 1024) { toast('That file is too large for a bedside backup.'); return; }
     try {
@@ -1096,59 +1108,78 @@ async function renderSettings() {
     tagChips.append(h('button', { type: 'button', class: 'chip', 'aria-label': `Remove ${t} from the tag list`, onclick: async () => {
       s.tagSet = s.tagSet.filter((x) => x !== t); await saveSettings();
       toast(`Removed “${t}” from the list. Nights already tagged with it keep it.`); route();
-    } }, `${t} ×`));
+    } }, t, h('span', { class: 'x', 'aria-hidden': 'true', text: '×' })));
   }
-  const newTag = h('input', { type: 'text', placeholder: 'New tag', maxlength: 40, 'aria-label': 'New tag' });
-  const addTag = h('button', { type: 'button', class: 'small', onclick: async () => {
+  const newTag = h('input', { type: 'text', class: 'grow', placeholder: 'New tag', maxlength: 40, 'aria-label': 'New tag' });
+  const add = async () => {
     const t = newTag.value.trim().slice(0, 40);
-    if (!t || s.tagSet.includes(t)) return;
-    s.tagSet.push(t); await saveSettings(); route();
-  } }, 'Add');
+    if (!t) return;
+    if (s.tagSet.some((x) => x.toLowerCase() === t.toLowerCase())) { toast(`“${t}” is already in the list.`); return; }
+    s.tagSet.push(t); await saveSettings(); toast(`Added “${t}”.`); route();
+  };
+  newTag.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
 
   const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
+  const del = h('button', { type: 'button', class: 'danger', onclick: async () => {
+    if (!confirm('Delete ALL nights, clips and settings from this device? This cannot be undone.')) return;
+    if (!confirm('Really delete everything?')) return;
+    await db.clearAll(); await loadSettings(); toast('Everything deleted.'); route();
+  } }, 'Delete everything on this phone');
+
   setView(
-    h('h1', { text: 'Settings' }),
-    h('div', { class: 'card' },
-      h('label', { for: 'goal' }, 'Sleep goal a day'), goalSel,
-      h('p', { class: 'hint', text: 'Days are coloured by how their sleep compares with it, in the calendar, the charts and the cards:' }), goalHint,
+    h('div', { class: 'top' }, h('h1', { text: 'Settings' }), h('span', { text: 'bedside ' + VERSION })),
+    h('div', { class: 'card' }, cardH('Sleep goal', 'colours every day'),
+      h('label', { class: 'set-row', for: 'goal' }, what('Hours a day'), goalSel),
+      goalKey,
     ),
-    h('div', { class: 'card' },
-      h('label', {}, 'Snore threshold: ', thrLabel),
+    h('div', { class: 'card' }, cardH('Snore detection', 'from the next night'),
+      h('label', { class: 'set-row', for: 'thr' }, what('How sure before it counts', 'Default ' + p100(DEFAULTS.threshold)), thrLabel),
       thr,
-      h('p', { class: 'hint', text: 'How sure the sound model must be before a moment counts as snoring. Lower catches more (and more false alarms, like heavy breathing); higher catches less. Default ' + p100(DEFAULTS.threshold) + '.' }),
+      h('div', { class: 'ends', 'aria-hidden': 'true' }, h('span', { text: '← Catches more, more false alarms' }), h('span', { text: 'Catches less →' })),
       rescoreBtn,
-      h('label', { class: 'check', for: 'saver' }, saver, 'Battery saver: skip analysis when the room is quiet'),
-      h('label', {}, 'Snoring clips kept per night'), clips,
-      h('label', {}, 'Delete clips after (days)'), keep,
+      h('label', { class: 'set-row', for: 'saver' }, what('Battery saver', 'Skip analysis when the room is quiet'), saver),
     ),
-    h('h2', { text: 'Tags' }),
-    h('div', { class: 'card' },
-      h('p', { class: 'hint', text: 'The tags offered on each night’s page. Tap one to take it off the list.' }),
-      s.tagSet.length ? tagChips : h('p', { class: 'muted', text: 'No tags in the list.' }),
-      h('div', { class: 'row gap-top' }, newTag, addTag),
-    ),
-    h('h2', { text: 'Your data' }),
-    h('div', { class: 'card' },
-      h('p', { class: 'muted', text: `${nights.length} nights stored on this device` + (est ? ` · using ${mb(est.usage || 0)}` : '') + (persisted === true ? ' · protected from automatic clearing' : persisted === false ? ' · not yet protected from automatic clearing' : '') }),
-      h('label', {}, 'Import snore history from another app (choose the CSV file from its data export)'), impFile,
-      h('p', { class: 'backup-when', text: backupWords(await lastBackup(), nights) }),
-      h('div', { class: 'row' },
-        h('button', { type: 'button', onclick: () => download(`bedside-nights-${stamp()}.csv`, nightsToCsv(nights), 'text/csv') }, 'Export CSV'),
-        h('button', { type: 'button', onclick: (e) => backUp(e.currentTarget) }, 'Back up (JSON)'),
+    h('div', { class: 'card' }, cardH('Snoring clips', 'the loudest moments, as audio'),
+      h('div', { class: 'grid2' },
+        h('div', { class: 'field' }, h('label', { for: 'clips', text: 'Keep per night' }), h('div', { class: 'unit' }, clips, h('span', { text: 'clips' }))),
+        h('div', { class: 'field' }, h('label', { for: 'keep', text: 'Delete after' }), h('div', { class: 'unit' }, keep, h('span', { text: 'days' }))),
       ),
-      h('label', {}, 'Restore from a backup'), restore,
-      h('p', { class: 'hint', text: 'Back up now and then and keep the file off the phone: if you delete the app from your Home Screen, its data may go with it. On a phone, Back up opens the share menu (Save to Files, a cloud drive, AirDrop…). Backups hold nights, tags and the moment-by-moment scores used for re-scoring, not audio clips.' }),
-      h('button', { type: 'button', class: 'danger', onclick: async () => {
-        if (!confirm('Delete ALL nights, clips and settings from this device? This cannot be undone.')) return;
-        if (!confirm('Really delete everything?')) return;
-        await db.clearAll(); await loadSettings(); toast('Everything deleted.'); route();
-      } }, 'Delete all data'),
     ),
-    h('h2', { text: 'Privacy' }),
-    h('div', { class: 'card' },
-      h('p', { text: 'Everything stays on this phone. bedside has no account, no server, no analytics and no ads. Its security policy only lets the page load and fetch from its own site, so it has no way to send recordings or results to anyone else.' }),
-      h('p', { class: 'hint', text: 'Snore detection uses Google’s open YAMNet sound model, running on the phone. bedside is not a medical device and cannot detect sleep apnea; if you have loud snoring with gasping or pauses, see a doctor.' }),
-      h('p', { class: 'hint', text: 'Version ' + VERSION }),
+    h('div', { class: 'card' }, cardH('Tags', `${s.tagSet.length} offered on each night`),
+      s.tagSet.length ? tagChips : h('p', { class: 'muted', text: 'No tags in the list.' }),
+      h('div', { class: 'row gap-top' }, newTag, h('button', { type: 'button', onclick: add }, 'Add')),
+      h('p', { class: 'hint', text: 'Tap a tag to take it off the list. Nights already tagged keep it.' }),
+    ),
+    h('div', { class: 'card' }, cardH('Backup'),
+      h('p', { class: 'lead', text: backupWords(await lastBackup(), nights) }),
+      h('div', { class: 'grid2' }, h('button', { type: 'button', onclick: (e) => backUp(e.currentTarget) }, 'Back up now'), filePick('Restore…', restore)),
+      more('What a backup holds, and where it goes',
+        'Nights, tags, settings and the moment-by-moment scores used for re-scoring. Not audio clips.',
+        'On a phone, Back up opens the share menu (Save to Files, a cloud drive, AirDrop…). Keep the file off the phone: deleting bedside from your Home Screen may delete its data too.',
+        'Restore asks first, then replaces nights that have the same date.'),
+    ),
+    h('div', { class: 'card' }, cardH('Import and export', 'CSV files'),
+      h('div', { class: 'set-row' }, what('Import snore history', 'The CSV from another app’s data export'), filePick('Choose file', impFile)),
+      h('div', { class: 'set-row' }, what('Export nights', 'For a spreadsheet. Not a backup.'),
+        h('button', { type: 'button', onclick: () => download(`bedside-nights-${stamp()}.csv`, nightsToCsv(nights), 'text/csv') }, 'Export CSV')),
+    ),
+    h('div', { class: 'card' }, cardH('Privacy', 'nothing leaves this phone'),
+      h('p', { class: 'lead', text: 'No account, no server, no analytics, no ads.' }),
+      h('p', { class: 'hint', text: 'bedside is not a medical device and cannot detect sleep apnea. If you have loud snoring with gasping or pauses, see a doctor.' }),
+      more('How that is enforced',
+        'The app’s security policy only lets the page load and fetch from its own site, so it has no way to send recordings or results to anyone else.',
+        'Snore detection uses Google’s open YAMNet sound model, running on the phone.'),
+    ),
+    h('div', { class: 'card' }, cardH('On this phone'),
+      h('div', { class: 'mini top0 flat' },
+        h('div', {}, h('b', { text: String(nights.length) }), h('span', { text: nights.length === 1 ? 'night stored' : 'nights stored' })),
+        h('div', {}, h('b', { text: est ? mb(est.usage || 0) : '–' }), h('span', { text: 'used' })),
+        persisted === null ? null : h('div', {}, h('b', { text: persisted ? 'Yes' : 'Not yet' }), h('span', { text: 'protected from clearing' })),
+      ),
+      persisted === false ? h('p', { class: 'hint', text: 'Browsers may clear a site’s data that isn’t protected when the device runs low on space. bedside asks for protection when you start a night; a backup covers you either way.' }) : null,
+      h('details', { class: 'more quiet' }, h('summary', { text: 'Delete all data…' }),
+        h('p', { text: 'Removes every night, clip and setting from this phone. It can’t be undone, and it asks twice. Backup files you saved elsewhere are not touched.' }),
+        h('p', {}, del)),
     ),
   );
 }
