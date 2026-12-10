@@ -8,6 +8,10 @@ import { diagnose } from '../js/diagnose.js';
 import { parseCsv, parseImport, upgradeNight, mergeImported, nightsToCsv, readBackup, makeBackup, sanitizeSettings, sanitizeNight, sanitizeFrames, toB64 } from '../js/io.js';
 import { rolling, byWeekday, tagComparison, nightOf, headline } from '../js/stats.js';
 import { Detector, HOP, PATCH, windowFor, FRAME_SEC } from '../js/detector.js';
+import {
+  bedTimes, inBedSec, timesEdited, dayKeyOf, sleepDays, unionSec, diaryRows, regularity, clockFrom6pm, byWeekdaySleep, weekendSplit,
+  manualId, manualRecord, checkTimes, isSnoreNight, parseKey,
+} from '../js/sleep.js';
 
 const out = document.getElementById('out');
 const results = { pass: 0, fail: 0, failures: [], bench: null };
@@ -359,6 +363,158 @@ async function unit() {
     const hd = headline([{ snorePct: 10, monitoredSec: 7200 }, { snorePct: 20, monitoredSec: null }]);
     ok(hd.count === 2 && hd.avgHours === 2 && hd.avgPct === 15, JSON.stringify(hd));
   });
+  // ---------- sleep length and naps (0.1.5) ----------
+  const T = (y, mo, d, hh, mi = 0) => new Date(y, mo - 1, d, hh, mi).getTime();
+  const rec = (o) => ({ id: o.id || 'x' + Math.random(), source: 'bedside', tags: [], rating: null, notes: '', ...o });
+
+  await test('sleep: a night counts toward the morning it ends, a nap toward its own date', () => {
+    ok(dayKeyOf(rec({ start: T(2026, 12, 9, 22, 10), end: T(2026, 12, 10, 5, 40) })) === '2026-12-10', 'evening start');
+    ok(dayKeyOf(rec({ start: T(2026, 12, 10, 0, 40), end: T(2026, 12, 10, 6) })) === '2026-12-10', 'after-midnight start');
+    ok(dayKeyOf(rec({ kind: 'nap', start: T(2026, 12, 10, 13, 30), end: T(2026, 12, 10, 14) })) === '2026-12-10', 'afternoon nap');
+    ok(dayKeyOf(rec({ kind: 'nap', start: T(2026, 12, 10, 7), end: T(2026, 12, 10, 8) })) === '2026-12-10', 'back to sleep after waking');
+    ok(dayKeyOf(rec({ kind: 'nap', start: T(2026, 12, 10, 20), end: T(2026, 12, 10, 20, 30) })) === '2026-12-10', 'evening doze');
+    ok(dayKeyOf(rec({ start: T(2026, 12, 10, 21), end: T(2026, 12, 11, 5), bedStart: T(2026, 12, 10, 20, 30) })) === '2026-12-11', 'uses the fixed bed time');
+    ok(parseKey('2026-02-30') === null && parseKey('x') === null && parseKey('2026-02-28').getDate() === 28, 'parseKey');
+  });
+
+  await test('sleep: night + naps per day, overlapping records counted once', () => {
+    const recs = [
+      rec({ id: 'b', start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 6) }), // bedside
+      rec({ id: 'i', source: 'imported', start: T(2026, 12, 9, 22, 30), end: T(2026, 12, 10, 6, 30) }), // the other app, same night
+      rec({ id: 'p', kind: 'nap', manual: true, start: T(2026, 12, 10, 14), end: T(2026, 12, 10, 14, 45) }),
+      rec({ id: 'q', kind: 'nap', start: T(2026, 12, 10, 6, 15), end: T(2026, 12, 10, 7) }), // overlaps the imported night by 15 min
+      rec({ id: 'n2', start: T(2026, 12, 10, 21), end: T(2026, 12, 11, 4) }),
+      rec({ id: 'z', start: T(2026, 12, 12, 22), end: T(2026, 12, 12, 22) }), // zero length: ignored
+    ];
+    const days = sleepDays(recs);
+    ok(days.length === 2, 'two days, got ' + days.length);
+    const d = days[0];
+    ok(d.key === '2026-12-10' && d.records.length === 4, 'first day');
+    near(d.nightSec, 8.5 * 3600, 0.5, 'night = 22:00 → 06:30 (union)');
+    near(d.totalSec, (8.5 + 0.5 + 0.75) * 3600, 0.5, 'total: night + nap time outside the night');
+    near(d.napSec, 1.25 * 3600, 0.5, 'naps');
+    ok(d.naps === 2 && d.hasNight && d.byHand, 'flags');
+    near(days[1].totalSec, 7 * 3600, 0.5, 'second day');
+    near(unionSec([{ start: 0, end: 10000 }, { start: 5000, end: 20000 }, { start: 30000, end: 31000 }]), 21, 1e-9, 'unionSec');
+  });
+
+  await test('sleep: fixed bed and wake times change the length, not the recording', () => {
+    const n = rec({ start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 9, 30), bedEnd: T(2026, 12, 10, 6) });
+    ok(bedTimes(n).end === T(2026, 12, 10, 6) && bedTimes(n).start === n.start, 'bedTimes');
+    near(inBedSec(n), 8 * 3600, 0.5, 'inBedSec');
+    ok(timesEdited(n) && !timesEdited(rec({ start: 1, end: 2 })), 'timesEdited');
+    ok(inBedSec(rec({ start: 5000, end: 1000 })) === 0, 'never negative');
+  });
+
+  await test('sleep: hand entries, naps and fixed times survive a backup, and bad values are dropped', () => {
+    const good = sanitizeNight({ id: 'm-20261210-1400', source: 'bedside', kind: 'nap', manual: true, start: T(2026, 12, 10, 14), end: T(2026, 12, 10, 14, 45) });
+    ok(good.kind === 'nap' && good.manual === true && good.snorePct === null, 'kept');
+    const fixed = sanitizeNight({ id: 'n-1', source: 'bedside', start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 9), bedStart: T(2026, 12, 9, 22, 30), bedEnd: T(2026, 12, 10, 6) });
+    ok(fixed.bedStart === T(2026, 12, 9, 22, 30) && fixed.bedEnd === T(2026, 12, 10, 6) && fixed.kind === undefined, 'fixed times kept');
+    const bad = sanitizeNight({ id: 'n-2', source: 'bedside', kind: 'siesta', manual: 'yes', start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 6), bedEnd: T(2026, 12, 9, 21) });
+    ok(bad.kind === undefined && bad.manual === undefined && bad.bedEnd === undefined, 'bad kind, manual and an end before the start dropped');
+    const huge = sanitizeNight({ id: 'n-3', source: 'bedside', start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 6), bedEnd: T(2026, 12, 13, 6) });
+    ok(huge.bedEnd === undefined, 'over 48 hours dropped');
+    ok(sanitizeNight({ id: 'im-20261209-2200', source: 'imported', manual: true, start: 1000, end: 2000 }).manual === undefined, 'an imported night is never a hand entry');
+    const merged = mergeImported({ id: 'im-1', kind: 'nap', bedEnd: 5000, tags: [], notes: '' }, { id: 'im-1', source: 'imported', start: 1000, end: 9000, tags: [] });
+    ok(merged.kind === 'nap' && merged.bedEnd === 5000, 're-import keeps the nap mark and fixed times');
+  });
+
+  await test('sleep: CSV has kind, by hand and bed times, tags and notes still last', () => {
+    const csv = nightsToCsv([
+      rec({ id: 'm-1', kind: 'nap', manual: true, start: T(2026, 12, 10, 14), end: T(2026, 12, 10, 14, 45), tags: ['a'], notes: 'n' }),
+      rec({ id: 'n-1', start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 9), bedEnd: T(2026, 12, 10, 6), monitoredSec: 39600 }),
+    ]);
+    const rows = parseCsv(csv).filter((r) => r.length > 1);
+    const head = rows[0];
+    const col = (k) => head.indexOf(k);
+    ok(['kind', 'by_hand', 'bed_start', 'bed_end', 'hours_in_bed'].every((k) => col(k) > 0), 'columns');
+    ok(head[head.length - 1] === 'notes' && head[head.length - 2] === 'tags', 'tags and notes last');
+    const nap = rows.find((r) => r[0] === 'm-1'), night = rows.find((r) => r[0] === 'n-1');
+    ok(nap[col('kind')] === 'nap' && nap[col('by_hand')] === 'yes' && nap[col('hours_in_bed')] === '0.75', 'nap row');
+    ok(night[col('kind')] === 'night' && night[col('by_hand')] === '' && night[col('bed_end')] === '2026-12-10 06:00' && night[col('hours_in_bed')] === '8', 'night row');
+  });
+
+  await test('morning check: long nights and naps flagged with a fix, short nights noted, naps not called short', () => {
+    const long = diagnose(rec({ start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 8, 40), monitoredSec: 38400, snoreSec: 600, snorePct: 1.6, timeline: [] }));
+    ok(long.some((d) => d.level === 'warn' && d.action === 'times' && /left running/.test(d.text)), 'over 10 h');
+    const fixed = diagnose(rec({ start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 8, 40), bedEnd: T(2026, 12, 10, 6), monitoredSec: 38400, timeline: [] }));
+    ok(!fixed.some((d) => /left running/.test(d.text)), 'quiet once the wake time is fixed');
+    ok(diagnose(rec({ kind: 'nap', start: T(2026, 12, 10, 13), end: T(2026, 12, 10, 17, 10), monitoredSec: 15000 })).some((d) => d.level === 'warn' && /nap/.test(d.text)), 'nap over 3 h');
+    const nap = diagnose(rec({ kind: 'nap', start: T(2026, 12, 10, 13), end: T(2026, 12, 10, 13, 40), monitoredSec: 2400, snoreSec: 0, snorePct: 0 }));
+    ok(!nap.some((d) => /swing/.test(d.text)), 'a nap is short by design');
+    ok(diagnose(rec({ start: T(2026, 12, 10, 1), end: T(2026, 12, 10, 3), monitoredSec: 7200 })).some((d) => d.level === 'info' && d.action === 'times'), 'under 3 h noted');
+    const hand = diagnose(rec({ manual: true, start: T(2026, 12, 9, 21), end: T(2026, 12, 10, 8) }));
+    ok(hand.length === 1 && hand[0].action === 'times', 'a hand entry gets only the length check');
+    ok(diagnose(rec({ source: 'imported', start: T(2026, 12, 9, 21), end: T(2026, 12, 10, 8), monitoredSec: 39600 })).length === 1, 'imported: length only');
+  });
+
+  await test('naps: the recorder\'s aggregator saves kind, and re-scoring keeps it and the fixed times', () => {
+    const agg = new NightAggregator({ id: 'n-x', start: 0, kind: 'nap' });
+    ok(agg.toRecord(60000).kind === 'nap', 'nap');
+    ok(new NightAggregator({ id: 'n-y', start: 0 }).toRecord(60000).kind === undefined, 'a night has no kind field');
+    const r = { ...agg.toRecord(60000), bedEnd: 50000, settings: { ...DEFAULTS } };
+    const log = { n: 3, sc: new Uint8Array([0, 0, 0]), db: new Uint8Array([120, 120, 120]), marks: [[0, 0, 0]] };
+    const out = rescore(r, log, { threshold: 0.5 });
+    ok(out.kind === 'nap' && out.bedEnd === 50000, 'kept');
+    ok(!isSnoreNight(r) && !isSnoreNight({ manual: true }) && isSnoreNight({ source: 'imported' }), 'naps and hand entries stay out of snoring numbers');
+  });
+
+  await test('diary: rows run 18:00 to 18:00, newest first, each record drawn where it happened', () => {
+    const recs = [
+      rec({ id: 'a', start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 6) }),
+      rec({ id: 'b', kind: 'nap', manual: true, start: T(2026, 12, 10, 14), end: T(2026, 12, 10, 14, 30) }),
+      rec({ id: 'c', start: T(2026, 12, 10, 17), end: T(2026, 12, 11, 1) }), // crosses the 18:00 row edge
+    ];
+    const rows = diaryRows(recs, T(2026, 12, 11, 0), 3);
+    ok(rows.map((r) => r.key).join() === '2026-12-11,2026-12-10,2026-12-09', 'order');
+    const d10 = rows[1];
+    ok(d10.segs.length === 3, '10 Dec has 3 pieces, got ' + d10.segs.length);
+    const night = d10.segs.find((x) => x.id === 'a');
+    ok(night.a === 240 && night.b === 720 && !night.nap, 'night 22:00 → 06:00 = minutes 240–720');
+    const nap = d10.segs.find((x) => x.id === 'b');
+    ok(nap.a === 1200 && nap.b === 1230 && nap.nap && nap.manual, 'nap 14:00 → 14:30');
+    ok(d10.segs.find((x) => x.id === 'c').b === 1440 && rows[0].segs[0].a === 0 && rows[0].segs[0].b === 420, 'split at 18:00');
+    ok(rows[2].segs.length === 0, 'empty day');
+  });
+
+  await test('regularity, weekday sleep and weekend split', () => {
+    const recs = [];
+    // Mon 7 Dec → Sun 13 Dec 2026 wake days: in bed 22:00 (Sun–Thu nights) or 23:00 (Fri, Sat nights), up 06:00 / 07:30
+    for (let d = 6; d <= 12; d++) {
+      const weekendNight = new Date(2026, 11, d).getDay() >= 5; // Fri or Sat evening
+      recs.push(rec({ start: T(2026, 12, d, weekendNight ? 23 : 22), end: T(2026, 12, d + 1, weekendNight ? 7 : 6, weekendNight ? 30 : 0) }));
+    }
+    const days = sleepDays(recs);
+    const r = regularity(days);
+    ok(r.n === 7, 'n');
+    ok(clockFrom6pm(r.bedMin) === '22:17' && clockFrom6pm(r.wakeMin) === '06:26', `average times ${clockFrom6pm(r.bedMin)} ${clockFrom6pm(r.wakeMin)}`);
+    near(r.wakeSd, 43.92, 0.01, 'wake spread (sample SD)');
+    const wd = byWeekdaySleep(days);
+    near(wd[6].avg, 8.5, 1e-9, 'Saturday (after Friday night)');
+    near(wd[1].avg, 8, 1e-9, 'Monday');
+    const sp = weekendSplit(days);
+    ok(sp.weekend.n === 2 && sp.weekdays.n === 5, 'counts');
+    near(sp.weekend.avg, 8.5, 1e-9, 'weekend avg');
+    ok(clockFrom6pm(-30) === '17:30' && clockFrom6pm(NaN) === '–', 'clock wraps');
+  });
+
+  await test('hand entries: ids never collide, times are checked', () => {
+    const s = T(2026, 12, 10, 14, 5);
+    ok(manualId(s, new Set()) === 'm-20261210-1405', 'id');
+    ok(manualId(s, new Set(['m-20261210-1405', 'm-20261210-1405-2'])) === 'm-20261210-1405-3', 'collision');
+    const m = manualRecord({ kind: 'nap', start: s, end: s + 1800000, id: 'm-1' });
+    ok(m.manual === true && m.kind === 'nap' && m.source === 'bedside' && m.snorePct === null, 'record');
+    ok(manualRecord({ kind: 'night', start: 1, end: 2, id: 'm-2' }).kind === undefined, 'a night has no kind field');
+    const now = T(2026, 12, 10, 15);
+    ok(checkTimes(s, s + 60000, 'nap', now) === null, 'fine');
+    ok(/after/.test(checkTimes(s, s, 'nap', now)), 'end before start');
+    ok(/future/.test(checkTimes(s, now + 3600000, 'nap', now)), 'future');
+    ok(/night instead/.test(checkTimes(s - 7 * 3600000, s, 'nap', now)), 'long nap');
+    ok(/20 hours/.test(checkTimes(s - 21 * 3600000, s, 'night', now)), 'long night');
+    ok(/both/.test(checkTimes(NaN, s, 'night', now)), 'missing');
+  });
+
   await test('app page carries a strict Content Security Policy', async () => {
     const html = await (await fetch('../index.html')).text();
     const m = html.match(/Content-Security-Policy" content="([^"]+)"/);

@@ -64,9 +64,11 @@ export class NightAggregator {
    * @param {object} [o.settings]
    * @param {(c:{t:number, db:number, rel:number}) => void} [o.onSnorePeak] called once per committed snore run
    * @param {boolean} [o.keepLog] keep a FrameLog (recording); off when re-scoring
+   * @param {'night'|'nap'} [o.kind] a nap is saved with kind 'nap'
    */
-  constructor({ id, start, settings = {}, onSnorePeak = null, keepLog = false }) {
+  constructor({ id, start, settings = {}, onSnorePeak = null, keepLog = false, kind = 'night' }) {
     this.id = id;
+    this.kind = kind;
     this.start = start;
     this.s = { ...DEFAULTS, ...settings };
     this.onSnorePeak = onSnorePeak;
@@ -225,6 +227,7 @@ export class NightAggregator {
     return {
       id: this.id,
       source: 'bedside',
+      ...(this.kind === 'nap' ? { kind: 'nap' } : {}),
       version: 1,
       settings: { threshold: this.s.threshold, minRun: this.s.minRun, mildBelow: this.s.mildBelow, epicFrom: this.s.epicFrom },
       ...this.summary(endMs),

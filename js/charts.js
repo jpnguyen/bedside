@@ -1,14 +1,15 @@
 // charts.js: small SVG charts (no library). Colors follow the dataviz reference palette, dark steps,
-// on the dark chart surface #191919: categorical slot 1 blue #338ced, slot 2 orange #e76624;
-// ordinal blue ramp for snore intensity (mild 550, loud 400, epic 200). Text uses text tokens only.
+// on the dark chart surface #191919: categorical slot 1 blue #338ced, slot 2 orange #e76624, slot 3 aqua #00a888
+// (naps); ordinal blue ramp for snore intensity (mild 550, loud 400, epic 200). Text uses text tokens only.
 
 import { TL } from './night.js';
+import { rolling } from './stats.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const FONT = 13; // in chart units; a chart is 360 units wide, so this is about 12 px on a phone
 export const COLORS = {
   mild: '#1b64be', loud: '#338ced', epic: '#9dc8f7',
-  bedside: '#338ced', imported: '#e76624',
+  bedside: '#338ced', imported: '#e76624', night: '#338ced', nap: '#00a888',
   grid: '#2c2c2c', axis: '#5a5a5a', text: '#efefef', text2: '#9c9c9c', gap: '#383838', avg: '#efefef',
 };
 
@@ -68,6 +69,19 @@ function legend(container, items) {
   }
   container.appendChild(lg);
 }
+
+/** An SVG path through points, lifted where two neighbours are more than maxGapMs apart (missed weeks stay empty). */
+export function gapPath(points, X, Y, maxGapMs = 7 * 86400000) {
+  let d = '';
+  points.forEach((p, i) => {
+    const jump = i === 0 || p.x - points[i - 1].x > maxGapMs;
+    d += `${jump ? 'M' : 'L'}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`;
+  });
+  return d;
+}
+
+const hrs = (h) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
+const dayFmt = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
 const hhmm = (ms) => { const d = new Date(ms); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 
@@ -153,8 +167,7 @@ export function trendChart(container, nights, avgBySource) {
   for (const n of pts) el('circle', { cx: X(n.start), cy: Y(n.snorePct), r: 2.5, fill: COLORS[n.source] || COLORS.bedside, 'fill-opacity': 0.45 }, svg);
   for (const [src, line] of Object.entries(avgBySource)) {
     if (line.length < 2) continue;
-    const d = line.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
-    el('path', { d, fill: 'none', stroke: COLORS[src] || COLORS.bedside, 'stroke-width': 2, 'stroke-linejoin': 'round' }, svg);
+    el('path', { d: gapPath(line, X, Y), fill: 'none', stroke: COLORS[src] || COLORS.bedside, 'stroke-width': 2, 'stroke-linejoin': 'round' }, svg);
   }
   const fmt = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
   text(svg, L, H - 8, fmt(x0));
@@ -176,25 +189,31 @@ export function trendChart(container, nights, avgBySource) {
   const sources = new Set(pts.map((n) => n.source));
   if (sources.has('imported')) items.push({ label: 'Imported', color: COLORS.imported });
   if (sources.has('bedside')) items.push({ label: 'bedside', color: COLORS.bedside });
-  items.push({ label: 'line = 14-day average', line: true, color: COLORS.text2 });
+  items.push({ label: 'line = 14-day average (breaks after a week with no nights)', line: true, color: COLORS.text2 });
   legend(container, items);
 }
 
-/** Average snore % by weekday (evening the night started). */
-export function weekdayChart(container, rows) {
+const PCT = { fmt: (v) => v.toFixed(1) + '%', axis: (v) => v + '%', step: 5, min: 5, aria: 'Average snoring percent by weekday', noun: 'nights', tipHead: (d) => d + ' nights' };
+
+/**
+ * Average per weekday as bars. Default: snore % (evening the night started).
+ * opts: { fmt(v) for labels, axis(v) for the axis, step (axis rounding), min (smallest top), aria, noun, tipHead(day) }.
+ */
+export function weekdayChart(container, rows, opts = {}) {
+  const o = { ...PCT, ...opts };
   container.replaceChildren();
   container.classList.add('chart');
   const have = rows.filter((r) => r.avg !== null);
   if (!have.length) { container.textContent = 'No data yet.'; return; }
   const W = 360, H = 150, L = 40, R = 8, T = 18, B = 26;
-  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Average snoring percent by weekday' }, container);
-  const ymax = Math.max(5, Math.ceil(Math.max(...have.map((r) => r.avg)) / 5) * 5);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': o.aria }, container);
+  const ymax = Math.max(o.min, Math.ceil(Math.max(...have.map((r) => r.avg)) / o.step) * o.step);
   const pw = W - L - R, ph = H - T - B;
   const bw = pw / 7;
   const Y = (v) => T + ph - (v / ymax) * ph;
   for (const v of [0, ymax]) {
     el('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: COLORS.grid }, svg);
-    text(svg, L - 5, Y(v) + 4, v + '%', { 'text-anchor': 'end' });
+    text(svg, L - 5, Y(v) + 4, o.axis(v), { 'text-anchor': 'end' });
   }
   const tip = tooltip(container);
   const top = Math.max(...have.map((r) => r.avg));
@@ -207,10 +226,107 @@ export function weekdayChart(container, rows) {
       const rad = Math.min(4, w / 2, h);
       // rounded data end at the top, square at the baseline
       el('path', { d: `M${x},${T + ph}V${yTop + rad}Q${x},${yTop} ${x + rad},${yTop}H${x + w - rad}Q${x + w},${yTop} ${x + w},${yTop + rad}V${T + ph}Z`, fill: COLORS.bedside }, svg);
-      if (r.avg === top) text(svg, x + w / 2, yTop - 4, r.avg.toFixed(1) + '%', { 'text-anchor': 'middle', fill: COLORS.text });
+      if (r.avg === top) text(svg, x + w / 2, yTop - 4, o.fmt(r.avg), { 'text-anchor': 'middle', fill: COLORS.text });
     }
     text(svg, x + w / 2, H - 8, r.day, { 'text-anchor': 'middle' });
     const hit = el('rect', { x: L + i * bw, y: T, width: bw, height: ph, fill: 'transparent' }, svg);
-    onPoint(hit, (e) => tip.show(e, [r.day + ' nights', r.avg === null ? 'no nights' : `${r.avg.toFixed(1)}% average`, `${r.n} nights`]), () => tip.hide());
+    onPoint(hit, (e) => tip.show(e, [o.tipHead(r.day), r.avg === null ? `no ${o.noun}` : `${o.fmt(r.avg)} average`, `${r.n} ${o.noun}`]), () => tip.hide());
   });
+}
+
+/** Weekday chart options for hours of sleep a day. */
+export const HOURS = { fmt: hrs, axis: (v) => v + 'h', step: 2, min: 8, aria: 'Average sleep a day by weekday', noun: 'days', tipHead: (d) => d };
+
+/**
+ * Sleep per day (night + naps): a dot per day, the 14-day average as a line that breaks after a week with no data.
+ * days: sleepDays() entries.
+ */
+export function sleepTrendChart(container, days) {
+  container.replaceChildren();
+  container.classList.add('chart');
+  if (days.length < 2) { container.textContent = 'This chart appears after two or more days.'; return; }
+  const W = 360, H = 180, L = 34, R = 8, T = 12, B = 26;
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Hours of sleep per day over time' }, container);
+  let x0 = Infinity, x1 = -Infinity, top = 0;
+  for (const d of days) { x0 = Math.min(x0, d.date); x1 = Math.max(x1, d.date); top = Math.max(top, d.totalSec / 3600); }
+  const ymax = Math.max(10, Math.ceil(top / 2) * 2);
+  const pw = W - L - R, ph = H - T - B;
+  const X = (ms) => L + (x1 === x0 ? pw / 2 : ((ms - x0) / (x1 - x0)) * pw);
+  const Y = (v) => T + ph - (v / ymax) * ph;
+  for (let v = 0; v <= ymax; v += ymax > 12 ? 4 : 2) {
+    el('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: COLORS.grid }, svg);
+    text(svg, L - 5, Y(v) + 4, v + 'h', { 'text-anchor': 'end' });
+  }
+  for (const d of days) el('circle', { cx: X(d.date), cy: Y(d.totalSec / 3600), r: 2.5, fill: COLORS.night, 'fill-opacity': 0.45 }, svg);
+  const line = rolling(days.map((d) => ({ x: d.date, y: d.totalSec / 3600 })), 14);
+  if (line.length >= 2) el('path', { d: gapPath(line, X, Y), fill: 'none', stroke: COLORS.night, 'stroke-width': 2, 'stroke-linejoin': 'round' }, svg);
+  const fmt = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  text(svg, L, H - 8, fmt(x0));
+  text(svg, W - R, H - 8, fmt(x1), { 'text-anchor': 'end' });
+  const tip = tooltip(container);
+  const hit = el('rect', { x: L, y: T, width: pw, height: ph, fill: 'transparent' }, svg);
+  const cross = el('line', { y1: T, y2: T + ph, stroke: COLORS.axis, 'stroke-width': 1, visibility: 'hidden' }, svg);
+  onPoint(hit, (e) => {
+    const box = svg.getBoundingClientRect();
+    const xs = ((e.clientX - box.left) / box.width) * W;
+    let best = days[0];
+    for (const d of days) if (Math.abs(X(d.date) - xs) < Math.abs(X(best.date) - xs)) best = d;
+    cross.setAttribute('x1', X(best.date)); cross.setAttribute('x2', X(best.date)); cross.setAttribute('visibility', 'visible');
+    const lines = [dayFmt(best.date), `${hrs(best.totalSec / 3600)} in all`];
+    if (best.hasNight) lines.push(`night ${hrs(best.nightSec / 3600)}`);
+    if (best.naps) lines.push(`${best.naps} nap${best.naps === 1 ? '' : 's'} ${hrs(best.napSec / 3600)}`);
+    tip.show(e, lines);
+  }, () => { tip.hide(); cross.setAttribute('visibility', 'hidden'); });
+  legend(container, [
+    { label: 'dot = one day (night + naps)', color: COLORS.night },
+    { label: 'line = 14-day average (breaks after a week with no data)', line: true, color: COLORS.night },
+  ]);
+}
+
+/**
+ * A sleep diary: one row per day (newest on top), 18:00 the evening before → 18:00, with each night and nap drawn
+ * where it happened. Hand-entered times are drawn faint with an outline. rows: diaryRows().
+ */
+export function diaryChart(container, rows) {
+  container.replaceChildren();
+  container.classList.add('chart');
+  if (!rows.some((r) => r.segs.length)) { container.textContent = 'No sleep in this range yet.'; return; }
+  const RH = 9, GAP = 2;
+  const W = 360, L = 50, R = 8, T = 6, B = 24;
+  const ph = rows.length * (RH + GAP);
+  const H = T + ph + B;
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Sleep diary: nights and naps by time of day, one row per day' }, container);
+  const pw = W - L - R;
+  const X = (min) => L + (min / 1440) * pw;
+  // every 6 hours: 18, 00, 06, 12, 18; midnight a little stronger
+  for (let h = 0; h <= 24; h += 6) {
+    el('line', { x1: X(h * 60), x2: X(h * 60), y1: T, y2: T + ph, stroke: h === 6 ? COLORS.axis : COLORS.grid }, svg);
+    text(svg, X(h * 60), H - 8, String((18 + h) % 24).padStart(2, '0'), { 'text-anchor': h === 0 ? 'start' : h === 24 ? 'end' : 'middle' });
+  }
+  const tip = tooltip(container);
+  const clock = (min, w0) => hhmm(w0 + min * 60000);
+  rows.forEach((r, i) => {
+    const y = T + i * (RH + GAP);
+    const d = new Date(r.date);
+    if (i === 0 || d.getDay() === 1) text(svg, L - 5, y + RH - 1, d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }), { 'text-anchor': 'end', 'font-size': 11 });
+    for (const s of r.segs) {
+      const col = s.nap ? COLORS.nap : COLORS.night;
+      el('rect', {
+        x: X(s.a), y, width: Math.max(1.5, X(s.b) - X(s.a)), height: RH, rx: 2, fill: col,
+        'fill-opacity': s.manual ? 0.35 : 1, stroke: s.manual ? col : null, 'stroke-width': s.manual ? 1 : null,
+      }, svg);
+    }
+    const w0 = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, 18).getTime();
+    const hit = el('rect', { x: L, y: y - GAP / 2, width: pw, height: RH + GAP, fill: 'transparent' }, svg);
+    onPoint(hit, (e) => {
+      const lines = [dayFmt(r.date)];
+      if (!r.segs.length) lines.push('nothing recorded');
+      for (const s of r.segs) lines.push(`${s.nap ? 'Nap' : 'Night'} ${clock(s.a, w0)}–${clock(s.b, w0)} (${hrs((s.b - s.a) / 60)})${s.manual ? ', by hand' : ''}`);
+      tip.show(e, lines);
+    }, () => tip.hide());
+  });
+  legend(container, [
+    { label: 'Night', color: COLORS.night }, { label: 'Nap', color: COLORS.nap },
+    { label: 'faint = entered by hand', color: 'rgba(51,140,237,0.35)' },
+  ]);
 }

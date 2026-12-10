@@ -31,7 +31,7 @@ a.card:hover .tile, a.card:focus-visible .tile { border-color: var(--text-2); }
 .card > :last-child { margin-bottom: 0; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .spread { justify-content: space-between; }
-button, .btn, select, input[type=number], input[type=text], textarea {
+button, .btn, select, input[type=number], input[type=text], input[type=datetime-local], textarea {
   font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid #3a3a3a; border-radius: 10px; padding: 10px 14px;
 }
 button, .btn { cursor: pointer; min-height: 44px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
@@ -41,6 +41,11 @@ button.big { width: 100%; min-height: 64px; font-size: 1.2rem; border-radius: 16
 button.danger { border-color: var(--danger); color: var(--danger); background: transparent; }
 button.small { min-height: 44px; padding: 4px 12px; font-size: 0.9rem; }
 textarea { width: 100%; min-height: 70px; }
+input[type=datetime-local] { width: 100%; min-height: 44px; }
+button.wide { width: 100%; margin-top: 8px; }
+.gap-top { margin-top: 12px; }
+p.label { margin: 14px 0 6px; }
+a.chip { color: var(--text); }
 input[type=range] { width: 100%; }
 label { display: block; margin: 10px 0 4px; }
 .check { display: flex; gap: 10px; align-items: center; min-height: 44px; }
@@ -51,7 +56,7 @@ input[type=file]::file-selector-button { font: inherit; min-height: 44px; paddin
 main:focus-visible { outline: none; }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
-.tile b { display: block; font-size: 1.35rem; font-weight: 650; }
+.tile b { display: block; font-size: 1.2rem; font-weight: 650; }
 .tile span { color: var(--text-2); font-size: 0.8rem; }
 .list { list-style: none; padding: 0; margin: 0; }
 .list li { border-bottom: 1px solid var(--line); }
@@ -71,6 +76,21 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .seg { display: inline-flex; border: 1px solid #3a3a3a; border-radius: 10px; overflow: hidden; margin-bottom: 12px; }
 .seg button { border: 0; border-radius: 0; min-height: 44px; min-width: 44px; background: transparent; color: var(--text-2); }
 .seg button[aria-pressed=true] { background: #3a3a3a; color: var(--text); font-weight: 600; }
+
+/* calendar: one month as a 7-column grid; a bar runs to 12 hours */
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+.cal .dow { font-size: 0.7rem; color: var(--text-2); text-align: center; padding: 2px 0; }
+.cal .day { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 50px; padding: 4px 2px; border-radius: 8px; background: #121212; color: var(--text-2); text-decoration: none; }
+.cal .day.has { background: var(--surface); color: var(--text); border: 1px solid var(--line); }
+.cal a.day:hover, .cal a.day:focus-visible { border-color: var(--text-2); }
+.cal .day.future { opacity: 0.35; }
+.cal .day.today { outline: 1px solid var(--text-2); outline-offset: -1px; }
+.cal .d { font-size: 0.68rem; color: var(--text-2); }
+.cal b { font-size: 0.82rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cal .bar { display: flex; gap: 1px; width: 100%; height: 4px; background: #2c2c2c; border-radius: 2px; overflow: hidden; margin-top: auto; }
+.cal .bar i { display: block; height: 100%; }
+.cal .bar i.n { background: #338ced; }
+.cal .bar i.p { background: #00a888; }
 
 /* charts */
 .chart { position: relative; background: var(--surface); border-radius: 12px; padding: 8px 8px 4px; margin: 8px 0; }

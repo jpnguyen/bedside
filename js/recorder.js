@@ -26,8 +26,9 @@ export function nightIdFor(ms) {
 }
 
 export class Recorder extends EventTarget {
-  constructor({ detector, settings = {}, testBuffer = null }) {
+  constructor({ detector, settings = {}, testBuffer = null, kind = 'night' }) {
     super();
+    this.kind = kind === 'nap' ? 'nap' : 'night';
     this.detector = detector;
     this.settings = settings;
     this.testBuffer = testBuffer; // an AudioBuffer to play instead of the mic (automated tests)
@@ -76,7 +77,7 @@ export class Recorder extends EventTarget {
     this.pendingClips = [];
     this.keeper = new ClipKeeper({ max: this.settings.clipsPerNight ?? 12 });
     this.agg = new NightAggregator({
-      id: this.id, start: this.startWall, settings: this.settings, keepLog: true,
+      id: this.id, start: this.startWall, settings: this.settings, keepLog: true, kind: this.kind,
       onSnorePeak: (p) => this.onSnorePeak(p),
     });
 

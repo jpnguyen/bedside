@@ -123,17 +123,20 @@ const iso = (ms) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
-export const CSV_COLUMNS = ['id', 'source', 'start', 'end', 'hours_monitored', 'snore_minutes', 'snore_pct', 'snore_index', 'mild_min', 'loud_min', 'epic_min', 'imported_score', 'coughs', 'gap_minutes', 'noise_floor_db', 'rating', 'tags', 'notes'];
+export const CSV_COLUMNS = ['id', 'source', 'kind', 'by_hand', 'start', 'end', 'bed_start', 'bed_end', 'hours_in_bed', 'hours_monitored', 'snore_minutes', 'snore_pct', 'snore_index', 'mild_min', 'loud_min', 'epic_min', 'imported_score', 'coughs', 'gap_minutes', 'noise_floor_db', 'rating', 'tags', 'notes'];
 
-/** Re-importing a night must not wipe what the user added in bedside: keep their rating and notes, add their tags. */
+/** Re-importing a night must not wipe what the user added in bedside: keep their rating, notes, corrected times and nap mark, add their tags. */
 export function mergeImported(existing, incoming) {
   if (!existing) return incoming;
-  return {
+  const out = {
     ...incoming,
     tags: [...new Set([...(incoming.tags || []), ...(existing.tags || [])])],
     rating: existing.rating ?? incoming.rating ?? null,
     notes: existing.notes || incoming.notes || '',
   };
+  for (const k of ['bedStart', 'bedEnd']) if (Number.isFinite(existing[k])) out[k] = existing[k];
+  if (existing.kind === 'nap') out.kind = 'nap';
+  return out;
 }
 
 /** One row per night, oldest first. */
@@ -142,8 +145,12 @@ export function nightsToCsv(nights) {
   const sorted = [...nights].sort((a, b) => a.start - b.start);
   for (const n of sorted) {
     const min = (s) => (s === null || s === undefined ? '' : Math.round(s / 6) / 10);
+    const bedS = Number.isFinite(n.bedStart) ? n.bedStart : n.start;
+    const bedE = Number.isFinite(n.bedEnd) ? n.bedEnd : n.end;
     lines.push([
-      n.id, n.source, iso(n.start), iso(n.end), n.monitoredSec ? Math.round(n.monitoredSec / 36) / 100 : '',
+      n.id, n.source, n.kind === 'nap' ? 'nap' : 'night', n.manual === true ? 'yes' : '', iso(n.start), iso(n.end),
+      iso(bedS), iso(bedE), bedE > bedS ? Math.round((bedE - bedS) / 36000) / 100 : '',
+      n.monitoredSec ? Math.round(n.monitoredSec / 36) / 100 : '',
       min(n.snoreSec), n.snorePct ?? '', n.index ?? '',
       n.source === 'imported' ? (n.mildFrac ?? '') : min(n.mildSec),
       n.source === 'imported' ? (n.loudFrac ?? '') : min(n.loudSec),
@@ -235,6 +242,16 @@ export function sanitizeNight(n) {
     rating: Number.isInteger(n.rating) && n.rating >= 1 && n.rating <= 5 ? n.rating : null,
     notes: typeof n.notes === 'string' ? n.notes.slice(0, 2000) : '',
   };
+  if (n.kind === 'nap') out.kind = 'nap';
+  if (n.manual === true && !imported) out.manual = true;
+  // corrected bed and wake times: each must be a real time, and together they must make a span of up to 48 hours
+  const bs = okTime(n.bedStart) ? n.bedStart : null;
+  const be = okTime(n.bedEnd) ? n.bedEnd : null;
+  const s = bs ?? out.start, e = be ?? out.end;
+  if ((bs !== null || be !== null) && e > s && e - s <= 48 * 3600000) {
+    if (bs !== null) out.bedStart = bs;
+    if (be !== null) out.bedEnd = be;
+  }
   for (const k of NUM_FIELDS) out[k] = finite(n[k]) ? n[k] : null;
   // before 0.1.4 the breathing columns were stored under the export's own names
   if (out.breathPct === null && finite(n.breathFlowPct)) out.breathPct = n.breathFlowPct;

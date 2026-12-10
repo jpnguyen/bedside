@@ -4,13 +4,17 @@ import { Detector } from './detector.js';
 import { Recorder, recoverUnfinishedNight } from './recorder.js';
 import { db } from './db.js';
 import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings } from './io.js';
-import { nightTimeline, trendChart, weekdayChart } from './charts.js';
-import { rolling, byWeekday, tagComparison, headline, inRange, nightOf } from './stats.js';
+import { nightTimeline, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS } from './charts.js';
+import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
+import {
+  isNap, isManual, isSnoreNight, bedTimes, inBedSec, timesEdited, dateKey, parseKey, dayKeyOf, sleepDays, diaryRows,
+  regularity, clockFrom6pm, byWeekdaySleep, weekendSplit, sleepSummary, manualId, manualRecord, checkTimes,
+} from './sleep.js';
 import { DEFAULTS, rescore } from './night.js';
 import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 
-export const VERSION = '0.1.4';
+export const VERSION = '0.1.5';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -64,6 +68,16 @@ const hm = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ':' + pa
 const dur = (sec) => { if (!Number.isFinite(sec)) return '–'; if (sec > 0 && sec < 60) return Math.round(sec) + 's'; const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${pad(m % 60)}m` : `${m}m`; };
 const nightLabel = (ms) => nightOf(ms).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 const pct = (v) => (Number.isFinite(v) ? v.toFixed(1) + '%' : '–');
+const dayLabel = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+const shortDay = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+const what = (n) => (isNap(n) ? 'nap' : 'night');
+const bedWord = (n) => (isNap(n) ? 'nap' : 'in bed');
+/** h:mm for small spaces, e.g. 7:05 */
+const hmm = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)}:${pad(m % 60)}`; };
+/** For <input type="datetime-local">: local time to the minute. */
+const toInput = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fromInput = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime() : NaN; };
+const nightHref = (n) => '#night/' + encodeURIComponent(n.id);
 
 // ---------- settings ----------
 async function loadSettings() {
@@ -87,7 +101,7 @@ function getDetector() {
 }
 
 // ---------- router ----------
-const routes = { tonight: renderTonight, nights: renderNights, night: renderNight, trends: renderTrends, settings: renderSettings };
+const routes = { tonight: renderTonight, nights: renderNights, night: renderNight, day: renderDay, add: renderAdd, trends: renderTrends, settings: renderSettings };
 
 async function route() {
   for (const u of app.urls) URL.revokeObjectURL(u);
@@ -95,7 +109,7 @@ async function route() {
   const [name, arg] = (location.hash.slice(1) || 'tonight').split('/');
   const fn = Object.hasOwn(routes, name) ? routes[name] : renderTonight;
   document.querySelectorAll('#tabs a').forEach((a) => {
-    const on = a.dataset.tab === name || (name === 'night' && a.dataset.tab === 'nights');
+    const on = a.dataset.tab === name || (['night', 'day', 'add'].includes(name) && a.dataset.tab === 'nights');
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   try {
@@ -111,12 +125,13 @@ async function route() {
 // ---------- Tonight ----------
 async function renderTonight() {
   const nights = await db.allNights();
-  const last = nights.find((n) => n.source === 'bedside');
+  const last = nights.find((n) => n.source === 'bedside' && !isManual(n));
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const status = h('p', { class: 'muted', id: 'model-status', role: 'status', text: app.detector ? 'Sound model ready.' : 'Loading the sound model…' });
   // Start waits for the model, so the tap itself asks for the microphone and the wake lock (iOS wants a tap for those).
   const startBtn = h('button', { class: 'primary big', type: 'button', id: 'start-btn', disabled: !app.detector, onclick: () => startNight(startBtn) }, 'Start night');
+  const napBtn = h('button', { class: 'wide', type: 'button', id: 'nap-btn', disabled: !app.detector, onclick: () => startNight(napBtn, false, 'nap') }, 'Start nap');
   setView(
     h('h1', { text: 'Tonight' }),
     isIOS && !standalone ? h('div', { class: 'card warn' }, 'For a full night, add bedside to your Home Screen first: Share → Add to Home Screen, then open it from there.') : null,
@@ -128,34 +143,78 @@ async function renderTonight() {
         h('li', { text: 'Sleep Focus or Do Not Disturb on, so calls and alerts don’t interrupt.' }),
       ),
       startBtn,
+      napBtn,
       status,
       TEST ? h('button', { type: 'button', class: 'small', onclick: () => startNight(startBtn, true) }, 'Test: simulate with sample sounds') : null,
     ),
     last ? lastNightCard(last) : h('p', { class: 'muted', text: 'Your nights will appear here.' }),
+    todayCard(nights),
   );
   getDetector().then(() => { status.textContent = 'Sound model ready.'; }).catch((e) => {
     status.textContent = 'The sound model could not be loaded (' + e.message + '). Check the connection, then tap Start night to try again.';
-  }).finally(() => { if (!app.recorder) startBtn.disabled = false; });
+  }).finally(() => { if (!app.recorder) { startBtn.disabled = false; napBtn.disabled = false; } });
 }
 
 function lastNightCard(n) {
   const warns = diagnose(n).filter((d) => d.level === 'warn').length;
-  return h('a', { class: 'card', href: '#night/' + encodeURIComponent(n.id) },
-    h('div', { class: 'muted', text: 'Latest night · ' + nightLabel(n.start) }),
+  const t = bedTimes(n);
+  return h('a', { class: 'card', href: nightHref(n) },
+    h('div', { class: 'muted', text: (isNap(n) ? 'Latest nap · ' + shortDay(t.start) : 'Latest night · ' + nightLabel(t.start)) + ` · ${hm(t.start)} – ${hm(t.end)}` }),
     h('div', { class: 'tiles' },
-      tile(pct(n.snorePct), 'snoring'), tile(dur(n.snoreSec), 'snore time'), tile(dur(n.monitoredSec), 'recorded'),
+      tile(dur(inBedSec(n)), bedWord(n)), tile(pct(n.snorePct), 'snoring'), tile(dur(n.monitoredSec), 'recorded'),
     ),
-    warns ? h('p', { class: 'warn-line', text: warns === 1 ? 'One thing worth a look: open the night.' : `${warns} things worth a look: open the night.` }) : null,
+    warns ? h('p', { class: 'warn-line', text: warns === 1 ? `One thing worth a look: open the ${what(n)}.` : `${warns} things worth a look: open the ${what(n)}.` }) : null,
   );
+}
+
+/** Today's sleep so far (the night that ended this morning + today's naps), and a one-tap log for a nap that wasn't recorded. */
+function todayCard(all) {
+  const key = dateKey(new Date());
+  const recs = all.filter((n) => dayKeyOf(n) === key);
+  const d = sleepDays(recs)[0];
+  const naps = recs.filter(isNap).sort((a, b) => bedTimes(a).start - bedTimes(b).start);
+  const chips = h('div', { class: 'chips' });
+  for (const [label, min] of [['20 min', 20], ['45 min', 45], ['1 h', 60], ['1 h 30', 90]]) {
+    chips.append(h('button', { type: 'button', class: 'chip', onclick: (e) => logNap(e.currentTarget, min) }, label));
+  }
+  chips.append(h('a', { class: 'chip btn', href: '#add/nap' }, 'Other…'));
+  return h('div', { class: 'card' },
+    h('div', { class: 'row spread' }, h('b', { text: 'Today' }), h('a', { href: '#day/' + key, text: 'Details' })),
+    h('div', { class: 'tiles' },
+      tile(d ? dur(d.totalSec) : '–', 'sleep so far'),
+      tile(d && d.hasNight ? dur(d.nightSec) : '–', 'last night'),
+      tile(naps.length ? dur(d.napSec) : '–', naps.length ? `${naps.length} nap${naps.length === 1 ? '' : 's'}` : 'naps'),
+    ),
+    naps.length ? h('ul', { class: 'list' }, naps.map((n) => h('li', {}, h('a', { href: nightHref(n) },
+      h('span', {}, `Nap ${hm(bedTimes(n).start)} – ${hm(bedTimes(n).end)}`, isManual(n) ? h('span', { class: 'badge', text: 'by hand' }) : null),
+      h('small', { text: dur(inBedSec(n)) }),
+    )))) : null,
+    h('p', { class: 'hint', text: 'A day = the night that ended this morning + today’s naps.' }),
+    h('p', { class: 'label', text: 'Napped without recording? Tap how long; it’s saved as ending now.' }),
+    chips,
+    h('p', {}, h('a', { href: '#add/night', text: 'Add a missed night or nap' })),
+  );
+}
+
+/** One tap: a nap of `min` minutes that ended now, entered by hand. */
+async function logNap(btn, min) {
+  if (btn.disabled) return;
+  btn.closest('.chips').querySelectorAll('button').forEach((b) => { b.disabled = true; }); // no double entries from a double tap
+  const end = Math.floor(Date.now() / 60000) * 60000;
+  const start = end - min * 60000;
+  const ids = new Set((await db.allNights()).map((n) => n.id));
+  await db.putNight(manualRecord({ kind: 'nap', start, end, id: manualId(start, ids) }));
+  toast(`Nap saved: ${hm(start)} – ${hm(end)}. Tap it under Today to change the times.`);
+  route();
 }
 /** The same night from the other source (bedside or an imported history), as a card: for checking one against the other. */
 async function sameNightOther(n) {
   const ov = (x) => Math.min(x.end, n.end) - Math.max(x.start, n.start);
-  const o = (await db.allNights()).filter((x) => x.source !== n.source && ov(x) > 0).sort((a, b) => ov(b) - ov(a))[0];
+  const o = (await db.allNights()).filter((x) => x.source !== n.source && isSnoreNight(x) && ov(x) > 0).sort((a, b) => ov(b) - ov(a))[0];
   if (!o) return null;
   const overlap = ov(o) / 1000;
   const name = o.source === 'imported' ? 'the imported history' : 'bedside';
-  return h('a', { class: 'card', href: '#night/' + encodeURIComponent(o.id) },
+  return h('a', { class: 'card', href: nightHref(o) },
     h('div', { class: 'muted', text: `Same night in ${name}: ${hm(o.start)} – ${hm(o.end)}, overlapping ${dur(overlap)}` }),
     h('div', { class: 'tiles' }, tile(pct(o.snorePct), 'snoring'), tile(dur(o.snoreSec), 'snore time'), tile(dur(o.monitoredSec), 'recorded')),
   );
@@ -181,8 +240,9 @@ async function loadTestBuffer() {
   return buf;
 }
 
-async function startNight(btn, test = false) {
+async function startNight(btn, test = false, kind = 'night') {
   if (app.recorder) return;
+  const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Starting…';
   app.lastGap = null; // last night's messages don't belong on tonight's screen
@@ -190,7 +250,7 @@ async function startNight(btn, test = false) {
   try {
     const detector = await getDetector();
     const testBuffer = test ? await loadTestBuffer() : null;
-    app.recorder = new Recorder({ detector, settings: app.settings, testBuffer });
+    app.recorder = new Recorder({ detector, settings: app.settings, testBuffer, kind });
     app.recorder.addEventListener('tick', (e) => updateDark(e.detail));
     app.recorder.addEventListener('gap', (e) => { app.lastGap = e.detail.reason; });
     app.recorder.addEventListener('error', (e) => { app.lastError = e.detail.message; });
@@ -201,7 +261,7 @@ async function startNight(btn, test = false) {
   } catch (e) {
     app.recorder = null;
     btn.disabled = false;
-    btn.textContent = 'Start night';
+    btn.textContent = label;
     const msg = e && e.name === 'NotAllowedError' ? 'bedside needs the microphone to hear snoring. Tap Start night again and choose Allow. If it doesn’t ask, allow the microphone for this site in the phone’s Settings.'
       : e && e.name === 'NotFoundError' ? 'No microphone was found.'
         : 'Could not start: ' + (e && e.message || e);
@@ -233,7 +293,7 @@ function updateDark(st) {
   // only touch the page when the text changes: this runs every second, all night
   const set = (e, text) => { if (e.textContent !== text) e.textContent = text; };
   set(clock, hm(Date.now()));
-  set(status, (st.gapOpen ? 'Paused' : 'Recording') + ` ${dur(st.elapsedSec)} · snoring ${dur(s.snoreSec || 0)}`);
+  set(status, (app.recorder && app.recorder.kind === 'nap' ? 'Nap · ' : '') + (st.gapOpen ? 'Paused' : 'Recording') + ` ${dur(st.elapsedSec)} · snoring ${dur(s.snoreSec || 0)}`);
   if (document.getElementById('dark-controls').hidden) return; // the details aren't on screen
   const alerts = [];
   if (!st.wakeLock) alerts.push('Screen may lock: keep bedside open and set Auto-Lock to Never tonight.');
@@ -331,71 +391,171 @@ function setupDark() {
   btn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-// ---------- Nights ----------
-async function renderNights() {
-  const nights = await db.allNights();
-  if (!nights.length) {
-    setView(h('h1', { text: 'Nights' }), h('p', { class: 'muted', text: 'No nights yet. Record one from Tonight, or import your history from another app in Settings.' }));
+// ---------- Nights: calendar and list ----------
+const NIGHTS_VIEWS = [['sleep', 'Sleep'], ['night', 'Night'], ['snoring', 'Snoring'], ['list', 'List']];
+
+async function renderNights(arg) {
+  const all = await db.allNights();
+  const mode = NIGHTS_VIEWS.some(([k]) => k === arg) ? arg : app.nightsMode || 'sleep';
+  app.nightsMode = mode;
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+  for (const [k, label] of NIGHTS_VIEWS) seg.append(h('button', { type: 'button', 'aria-pressed': mode === k ? 'true' : 'false', text: label, onclick: () => { location.hash = '#nights/' + k; } }));
+  const head = [h('h1', { text: 'Nights' }), seg];
+  const add = h('p', {}, h('a', { href: '#add/night', text: 'Add a missed night or nap' }));
+  if (!all.length) {
+    setView(...head, h('p', { class: 'muted', text: 'No nights yet. Record one from Tonight, or import your history from another app in Settings.' }), add);
     return;
   }
+  setView(...head, ...(mode === 'list' ? nightList(all) : calendar(all, mode)), add);
+}
+
+function nightList(all) {
   const groups = new Map();
-  for (const n of nights) {
-    const k = nightOf(n.start).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  for (const n of all) {
+    const k = nightOf(bedTimes(n).start).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(n);
   }
-  const kids = [h('h1', { text: 'Nights' })];
+  const kids = [];
   for (const [month, list] of groups) {
     kids.push(h('h2', { text: month }));
     kids.push(h('ul', { class: 'list' }, list.map((n) => h('li', {},
-      h('a', { href: '#night/' + encodeURIComponent(n.id) },
-        h('span', {}, nightLabel(n.start).replace(/, \d{4}$/, ''), n.source === 'imported' ? h('span', { class: 'badge imp', text: 'imported' }) : null, (n.gapSec || 0) > 600 ? h('span', { class: 'badge', text: 'gaps' }) : null),
-        h('small', { text: `${pct(n.snorePct)} · ${dur(n.monitoredSec)}` }),
+      h('a', { href: nightHref(n) },
+        h('span', {}, isNap(n) ? 'Nap · ' + shortDay(bedTimes(n).start) : nightLabel(bedTimes(n).start).replace(/, \d{4}$/, ''),
+          n.source === 'imported' ? h('span', { class: 'badge imp', text: 'imported' }) : null,
+          isManual(n) ? h('span', { class: 'badge', text: 'by hand' }) : null,
+          (n.gapSec || 0) > 600 ? h('span', { class: 'badge', text: 'gaps' }) : null),
+        h('small', { text: `${dur(inBedSec(n))} ${bedWord(n)}` + (Number.isFinite(n.snorePct) ? ` · ${pct(n.snorePct)}` : '') }),
       ),
     ))));
   }
-  setView(...kids);
+  return kids;
+}
+
+/** The snoring number for a day: bedside's own recording of the night when there is one, otherwise the imported one. */
+function daySnore(d) {
+  const ns = d.records.filter((r) => isSnoreNight(r) && Number.isFinite(r.snorePct));
+  return ns.find((r) => r.source === 'bedside') || ns[0] || null;
+}
+
+/** Month grids, newest first. mode: 'sleep' (night + naps), 'night' (night only) or 'snoring'. */
+function calendar(all, mode) {
+  const days = sleepDays(all);
+  const byKey = new Map(days.map((d) => [d.key, d]));
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const oldest = days.length ? new Date(days[0].date) : today;
+  const months = app.calMonths || 3;
+  const value = (d) => {
+    if (!d) return null;
+    if (mode === 'snoring') { const r = daySnore(d); return r ? { num: r.snorePct, text: pct(r.snorePct).replace('.0%', '%') } : null; }
+    if (mode === 'night') return d.hasNight ? { num: d.nightSec / 3600, text: hmm(d.nightSec), night: d.nightSec, nap: 0 } : null;
+    return { num: d.totalSec / 3600, text: hmm(d.totalSec), night: d.nightSec, nap: d.napSec };
+  };
+  const hint = {
+    sleep: 'Each day: the night that ended that morning + that day’s naps (time in bed). The bar runs to 12 hours: blue = night, teal = naps.',
+    night: 'Each day: time in bed for the night that ended that morning. The bar runs to 12 hours.',
+    snoring: 'Each day: snoring in the night that ended that morning. bedside’s count when it recorded the night, otherwise the imported app’s (not the same scale).',
+  }[mode];
+  const kids = [h('p', { class: 'hint', text: hint })];
+  let m = 0;
+  for (; m < months; m++) {
+    const first = new Date(today.getFullYear(), today.getMonth() - m, 1);
+    if (first < new Date(oldest.getFullYear(), oldest.getMonth(), 1)) break;
+    const y = first.getFullYear(), mo = first.getMonth();
+    const n = new Date(y, mo + 1, 0).getDate();
+    const vals = [];
+    const cells = WEEKDAYS.map((w) => h('span', { class: 'dow', text: w }));
+    for (let i = 0; i < first.getDay(); i++) cells.push(h('span', { class: 'pad' }));
+    for (let day = 1; day <= n; day++) {
+      const date = new Date(y, mo, day);
+      const key = dateKey(date);
+      const d = byKey.get(key);
+      const v = value(d);
+      const cls = 'day' + (date > today ? ' future' : '') + (date.getTime() === today.getTime() ? ' today' : '');
+      if (!v) { cells.push(h('span', { class: cls }, h('span', { class: 'd', text: String(day) }))); continue; }
+      vals.push(v.num);
+      const bar = v.night === undefined ? null : h('span', { class: 'bar' });
+      if (bar) {
+        for (const [c, sec] of [['n', v.night], ['p', v.nap]]) {
+          if (!(sec > 0)) continue;
+          const seg = h('i', { class: c });
+          seg.style.width = Math.min(100, (sec / 43200) * 100).toFixed(1) + '%'; // set through the style object (security policy)
+          bar.append(seg);
+        }
+      }
+      const label = `${dayLabel(date.getTime())}: ` + (mode === 'snoring' ? `snoring ${v.text}` : `${dur(mode === 'night' ? d.nightSec : d.totalSec)} ${mode === 'night' ? 'in bed' : 'sleep'}`) + (mode === 'sleep' && d.naps ? `, ${d.naps} nap${d.naps === 1 ? '' : 's'}` : '');
+      cells.push(h('a', { class: cls + ' has' + (d.naps && mode === 'sleep' ? ' napped' : ''), href: '#day/' + key, 'aria-label': label },
+        h('span', { class: 'd', text: String(day) }), h('b', { text: v.text }), bar));
+    }
+    const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    const summary = !vals.length ? 'Nothing recorded'
+      : mode === 'snoring' ? `${vals.length} night${vals.length === 1 ? '' : 's'} · average ${pct(avg)}`
+        : `${vals.length} ${mode === 'night' ? 'night' : 'day'}${vals.length === 1 ? '' : 's'} · average ${dur(avg * 3600)}`;
+    kids.push(h('h2', { text: first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) }),
+      h('p', { class: 'muted', text: summary }), h('div', { class: 'cal' }, cells));
+  }
+  if (m === months && new Date(today.getFullYear(), today.getMonth() - months, 1) >= new Date(oldest.getFullYear(), oldest.getMonth(), 1)) {
+    kids.push(h('button', { type: 'button', onclick: () => { app.calMonths = months + 6; route(); } }, 'Show earlier months'));
+  }
+  return kids;
 }
 
 // ---------- One night ----------
 async function renderNight(id) {
   const n = await db.getNight(id);
-  if (!n) { setView(h('h1', { text: 'Night not found' }), h('a', { href: '#nights', text: 'Back to nights' })); return; }
+  if (!n) { setView(h('h1', { text: 'Not found' }), h('a', { href: '#nights', text: 'Back to nights' })); return; }
+  const t = bedTimes(n);
+  const nap = isNap(n), manual = isManual(n);
+  const sub = [`${hm(t.start)} – ${hm(t.end)}`, `${dur(inBedSec(n))} ${bedWord(n)}`];
+  if (n.source === 'imported') sub.push('imported from another app');
+  if (manual) sub.push('entered by hand');
+  if (timesEdited(n)) sub.push(`times fixed (recorded ${hm(n.start)} – ${hm(n.end)})`);
+  const dk = dayKeyOf(n);
+  const editor = timesEditor(n);
   const kids = [
     h('a', { href: '#nights', class: 'muted', text: '‹ Nights' }),
-    h('h1', { text: nightLabel(n.start) }),
-    h('p', { class: 'muted', text: `${hm(n.start)} – ${hm(n.end)}` + (n.source === 'imported' ? ' · imported from another app' : '') }),
+    h('h1', { text: nap ? 'Nap · ' + dayLabel(t.start) : 'Night of ' + nightLabel(t.start) }),
+    h('p', { class: 'muted', text: sub.join(' · ') }),
+    h('p', {}, h('a', { href: '#day/' + dk, text: `Counts toward ${shortDay(parseKey(dk).getTime())} ›` })),
   ];
-  const twin = await sameNightOther(n);
-  for (const d of diagnose(n)) kids.push(h('div', { class: d.level === 'warn' ? 'card warn' : 'card note', text: d.text }));
-  if (n.source === 'imported') {
+  const twin = !nap && !manual ? await sameNightOther(n) : null;
+  for (const d of diagnose(n)) {
+    kids.push(h('div', { class: d.level === 'warn' ? 'card warn' : 'card note' }, d.text,
+      d.action === 'times' ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'small', onclick: () => editor.focus() }, 'Fix the times')) : null));
+  }
+  if (manual) {
+    kids.push(h('div', { class: 'tiles' }, tile(dur(inBedSec(n)), bedWord(n))),
+      h('p', { class: 'hint', text: 'Entered by hand: times only, so no snoring numbers, and left out of the snoring averages.' }));
+  } else if (n.source === 'imported') {
     kids.push(h('div', { class: 'tiles' },
-      tile(pct(n.snorePct), 'snoring'), tile(dur(n.snoreSec), 'snore time'), tile(dur(n.monitoredSec), 'recorded'),
+      tile(dur(inBedSec(n)), bedWord(n)), tile(pct(n.snorePct), 'snoring'), tile(dur(n.snoreSec), 'snore time'),
       tile(Number.isFinite(n.appScore) ? n.appScore.toFixed(1) : '–', 'app’s score'),
       tile(n.breathLabel || '–', 'breathing'), tile(Number.isFinite(n.bdi) && n.bdi > 0 ? n.bdi.toFixed(1) : '–', 'breathing dist./h'),
     ));
+    kids.push(h('p', { class: 'muted', text: `Recorded ${dur(n.monitoredSec)}` }));
     if (twin) kids.push(twin);
   } else {
     kids.push(h('div', { class: 'tiles' },
-      tile(pct(n.snorePct), 'snoring'), tile(dur(n.snoreSec), 'snore time'), tile(dur(n.monitoredSec), 'recorded'),
-      tile(Number.isFinite(n.index) ? n.index.toFixed(1) : '–', 'snore index'), tile(String(n.coughEvents ?? 0), 'coughs'), tile(dur(n.gapSec), 'not recording'),
+      tile(dur(inBedSec(n)), bedWord(n)), tile(pct(n.snorePct), 'snoring'), tile(dur(n.snoreSec), 'snore time'),
+      tile(dur(n.monitoredSec), 'recorded'), tile(dur(n.gapSec), 'not recording'), tile(Number.isFinite(n.index) ? n.index.toFixed(1) : '–', 'snore index'),
     ));
-    kids.push(h('p', { class: 'muted', text: `Mild ${dur(n.mildSec)} · loud ${dur(n.loudSec)} · epic ${dur(n.epicSec)} · room noise ${n.noiseFloorDb} dB` }));
+    kids.push(h('p', { class: 'muted', text: `Mild ${dur(n.mildSec)} · loud ${dur(n.loudSec)} · epic ${dur(n.epicSec)} · coughs ${n.coughEvents ?? 0} · room noise ${n.noiseFloorDb ?? '–'} dB` }));
     if (twin) kids.push(twin);
     const chart = h('div');
-    kids.push(h('h2', { text: 'Through the night' }), chart);
+    kids.push(h('h2', { text: nap ? 'Through the nap' : 'Through the night' }), chart);
     requestAnimationFrame(() => nightTimeline(chart, n));
     const log = await db.getFrames(n.id);
     if (log && log.n) kids.push(...thresholdPreview(n, log, chart));
     const clips = await db.clipsFor(n.id);
     kids.push(h('h2', { text: `Loudest moments (${clips.length})` }));
-    if (!clips.length) kids.push(h('p', { class: 'muted', text: 'No snoring clips saved for this night.' }));
+    if (!clips.length) kids.push(h('p', { class: 'muted', text: `No snoring clips saved for this ${what(n)}.` }));
     for (const c of clips) {
       const url = URL.createObjectURL(c.audio);
       app.urls.push(url);
       kids.push(h('div', { class: 'clip' }, h('small', { text: hm(c.t) }), h('audio', { controls: true, preload: 'none', src: url })));
     }
   }
+  kids.push(h('h2', { text: 'Times' }), editor.el);
   // tags, rating, notes
   kids.push(h('h2', { text: 'Tags' }));
   const tags = new Set(n.tags || []);
@@ -431,10 +591,152 @@ async function renderNight(id) {
   notes.addEventListener('change', async () => { n.notes = notes.value; await db.putNight(n); toast('Saved'); });
   kids.push(notes);
   kids.push(h('div', { class: 'row' }, h('button', { type: 'button', class: 'danger', onclick: async () => {
-    if (!confirm('Delete this night and its clips? This cannot be undone.')) return;
+    if (!confirm(`Delete this ${what(n)}${manual ? '' : ' and its clips'}? This cannot be undone.`)) return;
     await db.deleteNight(n.id); location.hash = '#nights';
-  } }, 'Delete night')));
+  } }, `Delete ${what(n)}`)));
   setView(...kids);
+}
+
+/**
+ * Bed and wake times, and night or nap. A recording keeps its own start and end (re-scoring needs them): fixed times
+ * are stored next to them (bedStart, bedEnd). A hand entry has no recording, so its own times change.
+ */
+function timesEditor(n) {
+  const manual = isManual(n);
+  const kind = isNap(n) ? 'nap' : 'night';
+  const t = bedTimes(n);
+  const s0 = toInput(t.start), e0 = toInput(t.end);
+  const sIn = h('input', { type: 'datetime-local', id: 'bed-start', value: s0 });
+  const eIn = h('input', { type: 'datetime-local', id: 'bed-end', value: e0 });
+  const msg = h('p', { class: 'warn-line', role: 'status', hidden: true });
+  const save = h('button', { type: 'button', class: 'primary', onclick: async () => {
+    const s = fromInput(sIn.value), e = fromInput(eIn.value);
+    const err = checkTimes(s, e, kind);
+    if (err) { msg.textContent = err; msg.hidden = false; return; }
+    const minute = (ms) => Math.floor(ms / 60000) * 60000;
+    if (manual) { n.start = s; n.end = e; } else {
+      // only a field that was changed is stored; one set back to the recording's own minute goes back to the recording
+      if (sIn.value !== s0) { if (s === minute(n.start)) delete n.bedStart; else n.bedStart = s; }
+      if (eIn.value !== e0) { if (e === minute(n.end)) delete n.bedEnd; else n.bedEnd = e; }
+    }
+    await db.putNight(n);
+    toast('Times saved.');
+    route();
+  } }, 'Save times');
+  const reset = timesEdited(n) && !manual ? h('button', { type: 'button', class: 'small', onclick: async () => {
+    delete n.bedStart; delete n.bedEnd;
+    await db.putNight(n); toast('Back to the recorded times.'); route();
+  } }, 'Use the recorded times') : null;
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Night or nap' });
+  for (const [k, label] of [['night', 'Night'], ['nap', 'Nap']]) {
+    seg.append(h('button', { type: 'button', 'aria-pressed': kind === k ? 'true' : 'false', text: label, onclick: async () => {
+      if (kind === k) return;
+      if (k === 'nap') n.kind = 'nap'; else delete n.kind;
+      await db.putNight(n); toast(k === 'nap' ? 'Saved as a nap.' : 'Saved as a night.'); route();
+    } }));
+  }
+  const el = h('div', { class: 'card' },
+    h('p', { class: 'label', text: 'This was a' }), seg,
+    h('label', { for: 'bed-start', text: kind === 'nap' ? 'Nap start' : 'In bed' }), sIn,
+    h('label', { for: 'bed-end', text: kind === 'nap' ? 'Nap end' : 'Up' }), eIn,
+    msg,
+    h('div', { class: 'row gap-top' }, save, reset),
+    h('p', { class: 'hint', text: manual ? 'Entered by hand, so these are its only times.'
+      : `For when bedside was started late, or left running after you got up. The recording stays as it was; only the ${kind === 'nap' ? 'nap' : 'sleep'} times change.` }),
+  );
+  return { el, focus() { el.scrollIntoView({ block: 'center' }); eIn.focus({ preventScroll: true }); } };
+}
+
+/** A night or nap as a card for the day page. */
+function recordCard(n) {
+  const t = bedTimes(n);
+  return h('a', { class: 'card', href: nightHref(n) },
+    h('div', {}, h('b', { text: `${isNap(n) ? 'Nap' : 'Night'} ${hm(t.start)} – ${hm(t.end)}` }),
+      n.source === 'imported' ? h('span', { class: 'badge imp', text: 'imported' }) : null,
+      isManual(n) ? h('span', { class: 'badge', text: 'by hand' }) : null,
+      timesEdited(n) ? h('span', { class: 'badge', text: 'times fixed' }) : null),
+    h('div', { class: 'muted', text: `${dur(inBedSec(n))} ${bedWord(n)}` + (Number.isFinite(n.snorePct) ? ` · snoring ${pct(n.snorePct)}` : '') }),
+  );
+}
+
+// ---------- One day ----------
+async function renderDay(key) {
+  const date = parseKey(key);
+  if (!date) { setView(h('h1', { text: 'Day not found' }), h('a', { href: '#nights', text: 'Back to nights' })); return; }
+  const recs = (await db.allNights()).filter((n) => dayKeyOf(n) === key).sort((a, b) => bedTimes(a).start - bedTimes(b).start);
+  const d = sleepDays(recs)[0];
+  const prev = new Date(date.getFullYear(), date.getMonth(), date.getDate() - 1);
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  setView(
+    h('a', { href: '#nights', class: 'muted', text: '‹ Nights' }),
+    h('h1', { text: dayLabel(date.getTime()) }),
+    h('div', { class: 'row spread' },
+      h('a', { href: '#day/' + dateKey(prev), text: '‹ ' + shortDay(prev.getTime()) }),
+      next <= today ? h('a', { href: '#day/' + dateKey(next), text: shortDay(next.getTime()) + ' ›' }) : h('span')),
+    h('div', { class: 'tiles gap-top' },
+      tile(d ? dur(d.totalSec) : '–', 'sleep in all'),
+      tile(d && d.hasNight ? dur(d.nightSec) : '–', 'night'),
+      tile(d && d.naps ? dur(d.napSec) : '–', d && d.naps ? `${d.naps} nap${d.naps === 1 ? '' : 's'}` : 'naps'),
+    ),
+    h('p', { class: 'hint', text: 'A day = the night that ended that morning + that day’s naps, as time in bed. Time two records share (two apps recording the same night) counts once.' }),
+    recs.length ? recs.map(recordCard) : h('p', { class: 'muted', text: 'Nothing recorded for this day.' }),
+    h('p', {}, h('a', { href: '#add/night', text: 'Add a missed night or nap' })),
+  );
+}
+
+// ---------- Add a night or nap by hand ----------
+async function renderAdd(arg) {
+  const kind = arg === 'nap' ? 'nap' : 'night';
+  const all = await db.allNights();
+  const now = new Date();
+  let s, e, fromAvg = false;
+  if (kind === 'nap') {
+    e = Math.floor(now.getTime() / 60000) * 60000;
+    s = e - 45 * 60000;
+  } else {
+    // last night, at the usual times of the past 30 days (or 21:00 → 05:00 when there's no history)
+    const r = regularity(sleepDays(all.filter((n) => n.start > Date.now() - 30 * 86400000)));
+    fromAvg = r.n >= 3;
+    const bedMin = fromAvg ? Math.round(r.bedMin / 5) * 5 : 180;
+    const wakeMin = fromAvg ? Math.round(r.wakeMin / 5) * 5 : 660;
+    let back = 1;
+    const at = (m) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back, 18, m).getTime();
+    if (at(wakeMin) > now.getTime()) back = 2;
+    s = at(bedMin); e = at(wakeMin);
+  }
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Night or nap' });
+  for (const [k, label] of [['night', 'Night'], ['nap', 'Nap']]) seg.append(h('button', { type: 'button', 'aria-pressed': kind === k ? 'true' : 'false', text: label, onclick: () => { location.hash = '#add/' + k; } }));
+  const sIn = h('input', { type: 'datetime-local', id: 'add-start', value: toInput(s) });
+  const eIn = h('input', { type: 'datetime-local', id: 'add-end', value: toInput(e) });
+  const msg = h('p', { class: 'warn-line', role: 'status', hidden: true });
+  const save = h('button', { type: 'button', class: 'primary', onclick: async () => {
+    const a = fromInput(sIn.value), b = fromInput(eIn.value);
+    const err = checkTimes(a, b, kind);
+    if (err) { msg.textContent = err; msg.hidden = false; return; }
+    const clash = all.find((n) => { const t = bedTimes(n); return Math.min(t.end, b) - Math.max(t.start, a) > 0; });
+    if (clash) {
+      const t = bedTimes(clash);
+      if (!confirm(`This overlaps a ${what(clash)} already saved (${shortDay(t.start)}, ${hm(t.start)} – ${hm(t.end)}). Save it anyway? Overlapping time counts once.`)) return;
+    }
+    const rec = manualRecord({ kind, start: a, end: b, id: manualId(a, new Set(all.map((n) => n.id))) });
+    await db.putNight(rec);
+    toast(`${kind === 'nap' ? 'Nap' : 'Night'} saved: ${hm(a)} – ${hm(b)}.`);
+    location.hash = '#day/' + dayKeyOf(rec);
+  } }, kind === 'nap' ? 'Save nap' : 'Save night');
+  setView(
+    h('a', { href: '#nights', class: 'muted', text: '‹ Nights' }),
+    h('h1', { text: 'Add a night or nap' }),
+    seg,
+    h('div', { class: 'card' },
+      h('label', { for: 'add-start', text: kind === 'nap' ? 'Nap start' : 'In bed' }), sIn,
+      h('label', { for: 'add-end', text: kind === 'nap' ? 'Nap end' : 'Up' }), eIn,
+      msg,
+      h('div', { class: 'row gap-top' }, save),
+    ),
+    h('p', { class: 'hint', text: 'For sleep bedside didn’t record. It’s marked as entered by hand: times only, left out of the snoring numbers.'
+      + (kind === 'night' ? (fromAvg ? ' The times start at your average bed and wake times of the past 30 days.' : '') : ' The times start at the last 45 minutes.') }),
+  );
 }
 
 /** Preview this night at another snore threshold (from its frame log); nothing is saved unless the button is used. */
@@ -469,7 +771,7 @@ function thresholdPreview(n, log, chart) {
 async function rescoreAll(threshold) {
   const thr = Math.round(threshold * 100) / 100;
   const ids = new Set(await db.frameIds());
-  const bedside = (await db.allNights()).filter((x) => x.source === 'bedside');
+  const bedside = (await db.allNights()).filter((x) => x.source === 'bedside' && !isManual(x));
   const can = bedside.filter((x) => ids.has(x.id));
   const cannot = bedside.length - can.length;
   if (!confirm(`Count snoring at ${Math.round(thr * 100)}% for future nights and re-score ${can.length} saved night${can.length === 1 ? '' : 's'}?`
@@ -483,15 +785,32 @@ async function rescoreAll(threshold) {
 }
 
 // ---------- Trends ----------
+const hrs = (hours) => (Number.isFinite(hours) ? dur(hours * 3600) : '–');
+
 async function renderTrends(rangeArg) {
   const all = await db.allNights();
-  const days = { '30': 30, '90': 90, '365': 365, all: 0 }[rangeArg || 'all'] ?? 0;
-  const nights = inRange(all, days);
+  const key = ['30', '90', '365', 'all'].includes(rangeArg) ? rangeArg : 'all';
+  const days = { '30': 30, '90': 90, '365': 365, all: 0 }[key];
+  const recs = inRange(all, days);
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' });
   for (const [k, label] of [['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['all', 'All']]) {
-    seg.append(h('button', { type: 'button', 'aria-pressed': (rangeArg || 'all') === k ? 'true' : 'false', text: label, onclick: () => { location.hash = '#trends/' + k; } }));
+    seg.append(h('button', { type: 'button', 'aria-pressed': key === k ? 'true' : 'false', text: label, onclick: () => { location.hash = '#trends/' + k; } }));
   }
-  if (!nights.length) { setView(h('h1', { text: 'Trends' }), seg, h('p', { class: 'muted', text: 'No nights in this range.' })); return; }
+  if (!recs.length) { setView(h('h1', { text: 'Trends' }), seg, h('p', { class: 'muted', text: 'No nights in this range.' })); return; }
+
+  // sleep: every night and nap, recorded, imported or entered by hand
+  const sdays = sleepDays(recs);
+  const sum = sleepSummary(sdays);
+  const rowCount = key === '30' ? 30 : 60;
+  const lastDay = sdays.length ? sdays[sdays.length - 1].date : Date.now();
+  const rows = diaryRows(all, lastDay, rowCount);
+  const rowKeys = new Set(rows.map((r) => r.key));
+  const reg = regularity(sleepDays(all).filter((d) => rowKeys.has(d.key)));
+  const split = weekendSplit(sdays);
+  const sleepChartBox = h('div'), diary = h('div'), wkSleep = h('div');
+
+  // snoring: recorded and imported nights only (not naps, not hand entries)
+  const nights = recs.filter(isSnoreNight);
   const hd = headline(nights);
   const bySource = {};
   for (const src of ['imported', 'bedside']) {
@@ -501,14 +820,28 @@ async function renderTrends(rangeArg) {
   const trend = h('div');
   const wk = h('div');
   const tagRows = tagComparison(nights).filter((r) => r.nWith >= 1);
+  const spread = Number.isFinite(reg.wakeSd) ? `; wake time varies by about ±${Math.round(reg.wakeSd)} min (standard deviation: about 2 days in 3 fall within it)` : '';
   setView(
     h('h1', { text: 'Trends' }),
     seg,
-    h('div', { class: 'tiles' }, tile(String(hd.count), 'nights'), tile(pct(hd.avgPct), 'avg snoring'), tile(Number.isFinite(hd.avgHours) ? hd.avgHours.toFixed(1) + ' h' : '–', 'avg recorded')),
-    h('h2', { text: 'Snoring per night' }), trend,
+    h('h2', { text: 'Sleep' }),
+    h('div', { class: 'tiles' },
+      tile(hrs(sum.avgHours), 'avg sleep a day'),
+      tile(String(sum.days), sum.days === 1 ? 'day with sleep' : 'days with sleep'),
+      tile(sum.napDays ? hrs(sum.avgNapMin / 60) : '–', sum.napDays ? `avg naps (${sum.napDays} day${sum.napDays === 1 ? '' : 's'})` : 'naps'),
+    ),
+    h('h2', { text: 'Sleep per day' }), sleepChartBox,
+    h('p', { class: 'hint', text: 'A day = the night that ended that morning + that day’s naps. It’s time in bed, so it includes falling asleep and any time awake; days with nothing recorded are left out, not counted as zero.' }),
+    h('h2', { text: `Sleep diary (${rowCount} days)` }), diary,
+    reg.n ? h('p', { class: 'muted', text: `Over these ${reg.n} night${reg.n === 1 ? '' : 's'}: usually in bed ${clockFrom6pm(reg.bedMin)}, up ${clockFrom6pm(reg.wakeMin)}${spread}.` }) : null,
+    h('h2', { text: 'Sleep by weekday' }), wkSleep,
+    split.weekend.n && split.weekdays.n ? h('p', { class: 'muted', text: `Weekends (Sat and Sun, after Friday and Saturday nights): ${hrs(split.weekend.avg)} a day over ${split.weekend.n} days. Mon–Fri: ${hrs(split.weekdays.avg)} over ${split.weekdays.n} days.` }) : null,
+    h('h2', { text: 'Snoring' }),
+    nights.length ? h('div', { class: 'tiles' }, tile(String(hd.count), 'nights'), tile(pct(hd.avgPct), 'avg snoring'), tile(Number.isFinite(hd.avgHours) ? hd.avgHours.toFixed(1) + ' h' : '–', 'avg recorded')) : null,
+    nights.length ? h('h2', { text: 'Snoring per night' }) : h('p', { class: 'muted', text: 'No recorded nights in this range.' }), trend,
     nights.some((n) => n.source === 'imported') && nights.some((n) => n.source === 'bedside')
       ? h('p', { class: 'hint', text: 'Imported nights and bedside nights come from different detectors, so their percentages are not on the same scale. Compare trends within each, not the levels.' }) : null,
-    h('h2', { text: 'By weekday (evening the night started)' }), wk,
+    nights.length ? h('h2', { text: 'Snoring by weekday (evening the night started)' }) : null, wk,
     h('h2', { text: 'Tags' }),
     tagRows.length ? h('table', {},
       h('thead', {}, h('tr', {}, h('th', { text: 'Tag' }), h('th', { class: 'num', text: 'Nights' }), h('th', { class: 'num', text: 'With' }), h('th', { class: 'num', text: 'Without' }))),
@@ -516,7 +849,12 @@ async function renderTrends(rangeArg) {
     ) : h('p', { class: 'muted', text: 'Tag nights (alcohol, late meal, congestion…) to compare them here.' }),
     tagRows.length ? h('p', { class: 'hint', text: 'A pattern, not proof: few nights or nights that differ in other ways can mislead.' }) : null,
   );
-  requestAnimationFrame(() => { trendChart(trend, nights, bySource); weekdayChart(wk, byWeekday(nights)); });
+  requestAnimationFrame(() => {
+    sleepTrendChart(sleepChartBox, sdays);
+    diaryChart(diary, rows);
+    weekdayChart(wkSleep, byWeekdaySleep(sdays), HOURS);
+    if (nights.length) { trendChart(trend, nights, bySource); weekdayChart(wk, byWeekday(nights)); }
+  });
 }
 
 // ---------- Settings ----------
@@ -684,7 +1022,7 @@ async function main() {
   setupDark();
   window.addEventListener('hashchange', route);
   const rec = await recoverUnfinishedNight().catch(() => null);
-  if (rec) toast('Saved an unfinished night from ' + nightLabel(rec.start) + ' (the app had closed).', 7000);
+  if (rec) toast(`Saved an unfinished ${what(rec)} from ` + (isNap(rec) ? shortDay(rec.start) : nightLabel(rec.start)) + ' (the app had closed).', 7000);
   pruneOldClips().catch(() => {});
   registerSW();
   await route();

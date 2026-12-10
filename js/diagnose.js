@@ -2,13 +2,36 @@
 // Pure logic (no DOM). Two levels only: 'warn' = worth a look, 'info' = good to know. More levels and people stop reading.
 
 import { TL } from './night.js';
+import { inBedSec, isNap, isManual } from './sleep.js';
 
 const SOUND_REL = 15; // dB above the room's quiet level that counts as a clear sound
+const LONG_NIGHT_H = 10; // in bed longer than this: probably left running after getting up
+const LONG_NAP_H = 3;
+const SHORT_NIGHT_H = 3;
 
-/** @returns {{level: 'warn'|'info', text: string}[]} */
+const hm = (sec) => { const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} m` : `${m} min`; };
+
+/** Odd lengths, for any record (recorded, imported or entered by hand). action 'times' = offer to fix the times. */
+export function lengthCheck(n) {
+  if (!n) return [];
+  const sec = inBedSec(n);
+  const h = sec / 3600;
+  if (isNap(n)) {
+    if (h > LONG_NAP_H) return [{ level: 'warn', action: 'times', text: `A ${hm(sec)} nap. Was the app left running after you got up? If so, fix the end time.` }];
+    return [];
+  }
+  if (h > LONG_NIGHT_H) return [{ level: 'warn', action: 'times', text: `${hm(sec)} in bed. Was the app left running after you got up? If so, fix the wake time.` }];
+  if (sec > 0 && h < SHORT_NIGHT_H) return [{ level: 'info', action: 'times', text: `Only ${hm(sec)} in bed. If this was a nap, mark it as one below; if the app was started late or stopped early, fix the times.` }];
+  return [];
+}
+
+/** @returns {{level: 'warn'|'info', text: string, action?: 'times'}[]} */
 export function diagnose(n) {
-  if (!n || n.source !== 'bedside') return [];
-  const out = [];
+  if (!n) return [];
+  const out = lengthCheck(n);
+  if (n.source !== 'bedside' || isManual(n)) return out;
+  const nap = isNap(n);
+  const what = nap ? 'nap' : 'night';
   const mon = n.monitoredSec || 0;
   const hours = mon / 3600;
   const min = (s) => Math.round(s / 60);
@@ -23,7 +46,7 @@ export function diagnose(n) {
 
   // 2. implausibly high: a fan, an air conditioner or someone else may be counted
   if (hours >= 1 && (n.snorePct || 0) >= 60) {
-    out.push({ level: 'warn', text: `Snoring for ${n.snorePct}% of the night is unusually high. A fan, air conditioner or another sleeper may be counted; listen to the clips.` });
+    out.push({ level: 'warn', text: `Snoring for ${n.snorePct}% of the ${what} is unusually high. A fan, air conditioner or another sleeper may be counted; listen to the clips.` });
   }
 
   // 3. time not recorded: a warning when it's a big share of the night, otherwise just noted
@@ -43,7 +66,7 @@ export function diagnose(n) {
 
   // 5. the model barely listened (battery saver skipped almost everything): fine in a silent room, odd otherwise
   if (Number.isFinite(n.analysedSec) && hours >= 1 && n.analysedSec < 0.02 * mon) {
-    out.push({ level: 'info', text: `The room was quiet almost all night, so the sound model checked only ${min(n.analysedSec)} minutes (the battery saver skips quiet stretches).` });
+    out.push({ level: 'info', text: `The room was quiet almost the whole time, so the sound model checked only ${min(n.analysedSec)} minutes (the battery saver skips quiet stretches).` });
   }
 
   // 6. a very quiet microphone: still works, but the softest snores can be missed
@@ -51,8 +74,8 @@ export function diagnose(n) {
     out.push({ level: 'info', text: `The microphone heard the room very faintly (boosted +${n.modelBoostDb} dB for the model). Soft snoring may be missed; a phone closer to the pillow helps.` });
   }
 
-  // 7. short nights swing more
-  if (mon > 0 && hours < 2) out.push({ level: 'info', text: `Only ${min(mon)} minutes were recorded, so this night’s percentage can swing a lot.` });
+  // 7. short nights swing more (a nap is short by design)
+  if (!nap && mon > 0 && hours < 2) out.push({ level: 'info', text: `Only ${min(mon)} minutes were recorded, so this night’s percentage can swing a lot.` });
 
   return out;
 }

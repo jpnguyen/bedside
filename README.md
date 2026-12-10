@@ -17,6 +17,14 @@ Snore tracking that stays on your phone. A small web app: add it to your Home Sc
 - Each night's page says when its numbers may not be trustworthy: clear sounds but almost no snoring found, implausibly high snoring, long gaps, or a model failure.
 - Tap the black night screen for a level bar: the line marks how loud a sound must be for the model to hear it well.
 
+## Sleep length and naps
+
+- Time in bed (bed → up) is the headline number. Bed and wake times can be fixed afterwards when the app was started late or left running; the recording itself is kept as it was. A night over 10 hours (or a nap over 3) is flagged as possibly left running.
+- Naps: record one with **Start nap**, or log one after the fact in one tap (20 min, 45 min, 1 h, 1 h 30, or other times). Naps stay out of the snoring averages.
+- Missed nights and naps can be added by hand (times only, marked as entered by hand).
+- Sleep per day = the night that ended that morning + that day's naps; time two records share (two apps recording the same night) counts once.
+- Nights opens on a calendar (sleep, night only, or snoring per day). Trends adds sleep per day over time, a 24-hour sleep diary (one row per day, 18:00 to 18:00, with average bedtime, wake time and how much wake time varies), and sleep by weekday. Trend lines break after a week with no data instead of joining across it.
+
 ## Using it on an iPhone
 
 1. Open the site in Safari → Share → **Add to Home Screen**, then open bedside from the Home Screen.
