@@ -306,6 +306,17 @@ export function sanitizeFrames(f) {
 }
 
 /** Validate a backup file and return its nights and frame logs (and settings, unchecked here: pass them through sanitizeSettings). Throws on anything unexpected. */
+/**
+ * How long ago the last backup was, in calendar days (so 23:50 yesterday is "yesterday", not "today"):
+ * { days, ago: 'today' | 'yesterday' | 'N days ago' }, or null when there is none.
+ */
+export function backupAge(at, now = Date.now()) {
+  if (!Number.isFinite(at)) return null;
+  const a = new Date(at), b = new Date(now);
+  const days = Math.max(0, Math.round((new Date(b.getFullYear(), b.getMonth(), b.getDate()) - new Date(a.getFullYear(), a.getMonth(), a.getDate())) / 86400000));
+  return { days, ago: days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days.toLocaleString()} days ago` };
+}
+
 export function readBackup(text) {
   let o;
   try { o = JSON.parse(text); } catch { throw new Error('Not a bedside backup (not valid JSON).'); }

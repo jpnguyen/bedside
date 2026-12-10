@@ -5,7 +5,7 @@
 import { Resampler, dbfs, encodeWav, SampleRing, RollingPercentile, modelBoostDb, applyGain, normalizeGainDb, peak } from '../js/dsp.js';
 import { NightAggregator, ClipKeeper, TL, DEFAULTS, rescore, NOT_ANALYSED } from '../js/night.js';
 import { diagnose } from '../js/diagnose.js';
-import { parseCsv, parseImport, upgradeNight, mergeImported, nightsToCsv, readBackup, makeBackup, sanitizeSettings, sanitizeNight, sanitizeFrames, toB64 } from '../js/io.js';
+import { parseCsv, parseImport, upgradeNight, mergeImported, nightsToCsv, readBackup, makeBackup, sanitizeSettings, sanitizeNight, sanitizeFrames, toB64, backupAge } from '../js/io.js';
 import { rolling, byWeekday, tagComparison, nightOf, headline } from '../js/stats.js';
 import { Detector, HOP, PATCH, windowFor, FRAME_SEC } from '../js/detector.js';
 import {
@@ -550,6 +550,16 @@ async function unit() {
     const D = { ...DEFAULTS, sleepGoal: 7, tagSet: ['a'] };
     ok(sanitizeSettings({ sleepGoal: 7.5 }, D).sleepGoal === 7.5, 'kept');
     ok(sanitizeSettings({ sleepGoal: 12 }, D).sleepGoal === 7 && sanitizeSettings({ sleepGoal: '8' }, D).sleepGoal === 7, 'out of range or a string falls back');
+  });
+
+  await test('last backup: counted in calendar days', () => {
+    const now = new Date(2026, 11, 10, 9, 0).getTime();
+    ok(backupAge(undefined, now) === null && backupAge(NaN, now) === null, 'none');
+    ok(backupAge(new Date(2026, 11, 10, 0, 5).getTime(), now).ago === 'today', 'today');
+    ok(backupAge(new Date(2026, 11, 9, 23, 50).getTime(), now).ago === 'yesterday', '10 minutes before midnight is yesterday');
+    const old = backupAge(new Date(2026, 3, 1, 12, 0).getTime(), now);
+    ok(old.days === 253 && old.ago === '253 days ago', 'months ago, across the clock change: ' + old.days);
+    ok(backupAge(now + 3600000, now).days === 0, 'a clock set back never shows a negative age');
   });
 
   await test('dashboard charts: ring, 7-day bars, sparkline, diary totals', () => {

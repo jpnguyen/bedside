@@ -3,7 +3,7 @@
 import { Detector } from './detector.js';
 import { Recorder, recoverUnfinishedNight } from './recorder.js';
 import { db } from './db.js';
-import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings } from './io.js';
+import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge } from './io.js';
 import { nightTimeline, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark } from './charts.js';
 import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
 import {
@@ -15,7 +15,7 @@ import { diagnose } from './diagnose.js';
 import { modelBoostDb } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.9';
+export const VERSION = '0.1.10';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -160,6 +160,7 @@ async function renderTonight() {
     TEST ? h('button', { type: 'button', class: 'small', onclick: () => startNight(startBtn, true) }, 'Test: simulate with sample sounds') : null,
     // before the first night: just the welcome line and the nap log, not empty charts
     h('div', { class: 'grid2' }, heroCard(days), days.length ? [weekCard(days), ...statCards(days)] : null, napsCard(nights)),
+    nights.length ? h('p', { class: 'hint backup-line' }, h('a', { href: '#settings' }, backupWords(await lastBackup(), nights))) : null,
   );
   getDetector().then(() => { status.textContent = 'Sound model ready.'; }).catch((e) => {
     status.textContent = 'The sound model could not be loaded (' + e.message + '). Check the connection, then tap Start night to try again.';
@@ -173,6 +174,44 @@ function goalWords(sec) {
   if (m < g) return `${dur(g - m)} under goal`;
   if (m <= long) return 'goal met';
   return `${dur(m - long)} over ${hoursText(longFrom(goal()))}`;
+}
+
+/** The last backup made on this device: { at, nights } or null. Kept apart from the settings, so it isn't in backups. */
+async function lastBackup() {
+  const b = await db.get('lastBackup', null);
+  return b && Number.isFinite(b.at) ? b : null;
+}
+
+/** "Last backup: Aug 3, 2026 · 129 days ago · 87 nights since", or a line saying there is none. */
+function backupWords(b, all) {
+  if (!b) return 'No backup made on this phone yet.';
+  const since = all.filter((n) => !isNap(n) && n.start > b.at).length;
+  const date = new Date(b.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return `Last backup: ${date} · ${backupAge(b.at).ago}` + (since ? ` · ${since} night${since === 1 ? '' : 's'} since` : '');
+}
+
+/**
+ * Makes a backup file. On a phone it opens the share menu (Save to Files, a cloud drive, AirDrop…); elsewhere, or if
+ * the menu can't open, it downloads the file. Cancelling the menu saves nothing and isn't counted as a backup.
+ */
+async function backUp(btn) {
+  btn.disabled = true;
+  try {
+    const all = await db.allNights();
+    const text = makeBackup(all, app.settings, await db.allFrames());
+    const name = `bedside-backup-${stamp()}.json`;
+    let shared = false;
+    if (matchMedia('(pointer: coarse)').matches && typeof File === 'function' && navigator.canShare) {
+      const file = new File([text], name, { type: 'application/json' });
+      if (navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); shared = true; } catch (e) { if (e && e.name === 'AbortError') return; }
+      }
+    }
+    if (!shared) download(name, text, 'application/json');
+    await db.set('lastBackup', { at: Date.now(), nights: all.filter((n) => !isNap(n)).length });
+    toast(shared ? 'Backup made. Check it arrived where you sent it.' : `Backup downloaded (${name}). Keep a copy off this device.`);
+    route();
+  } finally { btn.disabled = false; }
 }
 
 /** Last night: the night that ended this morning (or the latest night before it), with the day's total on a ring. */
@@ -1092,12 +1131,13 @@ async function renderSettings() {
     h('div', { class: 'card' },
       h('p', { class: 'muted', text: `${nights.length} nights stored on this device` + (est ? ` · using ${mb(est.usage || 0)}` : '') + (persisted === true ? ' · protected from automatic clearing' : persisted === false ? ' · not yet protected from automatic clearing' : '') }),
       h('label', {}, 'Import snore history from another app (choose the CSV file from its data export)'), impFile,
+      h('p', { class: 'backup-when', text: backupWords(await lastBackup(), nights) }),
       h('div', { class: 'row' },
         h('button', { type: 'button', onclick: () => download(`bedside-nights-${stamp()}.csv`, nightsToCsv(nights), 'text/csv') }, 'Export CSV'),
-        h('button', { type: 'button', onclick: async () => download(`bedside-backup-${stamp()}.json`, makeBackup(await db.allNights(), app.settings, await db.allFrames()), 'application/json') }, 'Back up (JSON)'),
+        h('button', { type: 'button', onclick: (e) => backUp(e.currentTarget) }, 'Back up (JSON)'),
       ),
       h('label', {}, 'Restore from a backup'), restore,
-      h('p', { class: 'hint', text: 'Back up now and then: if you delete the app from your Home Screen, its data may go with it. Backups hold nights, tags and the moment-by-moment scores used for re-scoring, not audio clips.' }),
+      h('p', { class: 'hint', text: 'Back up now and then and keep the file off the phone: if you delete the app from your Home Screen, its data may go with it. On a phone, Back up opens the share menu (Save to Files, a cloud drive, AirDrop…). Backups hold nights, tags and the moment-by-moment scores used for re-scoring, not audio clips.' }),
       h('button', { type: 'button', class: 'danger', onclick: async () => {
         if (!confirm('Delete ALL nights, clips and settings from this device? This cannot be undone.')) return;
         if (!confirm('Really delete everything?')) return;

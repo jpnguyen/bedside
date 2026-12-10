@@ -221,3 +221,6 @@ details.checklist ul { margin: 0 0 8px; padding-left: 20px; line-height: 1.45; }
 .card .legend { padding: 6px 0 0; }
 .card .cal { gap: 2px; }
 .card > .hint, .card > p.note { margin: 8px 0 0; }
+.backup-line { margin: 14px 2px 4px; }
+.backup-line a { color: var(--text-2); text-underline-offset: 3px; }
+.backup-when { margin: 16px 0 8px; }
