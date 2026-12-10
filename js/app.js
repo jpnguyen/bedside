@@ -4,7 +4,7 @@ import { Detector } from './detector.js';
 import { Recorder, recoverUnfinishedNight } from './recorder.js';
 import { db } from './db.js';
 import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge } from './io.js';
-import { nightTimeline, soundChart, clipWave, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark } from './charts.js';
+import { nightTimeline, soundChart, clipWave, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark, icon, classAt } from './charts.js';
 import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
 import {
   isNap, isManual, isSnoreNight, bedTimes, inBedSec, timesEdited, dateKey, parseKey, dayKeyOf, sleepDays, diaryRows, mainNight,
@@ -15,7 +15,7 @@ import { diagnose } from './diagnose.js';
 import { modelBoostDb, wavPeaks } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.18';
+export const VERSION = '0.1.19';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -770,11 +770,16 @@ async function renderNight(id) {
     const player = clipPlayer(clips);
     const chart = h('div', { class: 'chart' });
     const note = h('span');
+    let pic = null; // the sound picture now drawn, which marks the clip that is playing
+    player.onState((i, on) => { if (pic) pic.playing(i, on); });
     // the sound picture when the frame log is there to replay; the per-minute bars for nights from before 0.1.2
     const draw = (rec, overrides = {}) => {
       const tr = soundTrace(n, log, 170, overrides);
-      if (tr) soundChart(chart, tr, { clips, onClip: (i) => player.play(i, true) });
-      else nightTimeline(chart, rec);
+      if (tr) {
+        pic = soundChart(chart, tr, { clips, counts: rec, onClip: (i) => player.toggle(i) });
+        player.classify((t) => classAt(tr, t));
+        if (player.now() !== null) pic.playing(player.now(), true);
+      } else { pic = null; nightTimeline(chart, rec); }
       note.textContent = tr ? 'sound above the room' : 'snoring per minute';
     };
     kids.push(h('div', { class: 'card' },
@@ -1035,22 +1040,31 @@ function thresholdPreview(n, log, redraw) {
 }
 
 /**
- * The saved clips as rows: a play button, the clip's sound wave (tap it to play from there) and its time and loudness.
- * One plays at a time. play(i, scroll) plays clip i, scrolling its row into view (a marker on the night's chart).
+ * The saved clips as rows: a play button, the clip's sound wave (tap it to play from there), its time and loudness
+ * (with a dot in the colour of the snoring there). One plays at a time. The first few show; "Show all N" brings the
+ * rest. toggle(i) plays or pauses clip i (a marker on the night's chart); onState(f) hears every start and stop.
  */
-function clipPlayer(clips) {
+function clipPlayer(clips, first = 5) {
   let current = null;
-  const items = clips.map((c) => {
+  const listeners = [];
+  const items = clips.map((c, i) => {
     const url = URL.createObjectURL(c.audio);
     app.urls.push(url);
     const audio = h('audio', { preload: 'none', src: url, hidden: true }); // in the row, so leaving the page stops it
-    const btn = h('button', { type: 'button', class: 'play', 'aria-label': `Play the clip from ${hm(c.t)}`, text: '\u25B6\uFE0E' });
+    const btn = h('button', { type: 'button', class: 'play', 'aria-label': `Play the clip from ${hm(c.t)}` }, icon('play'));
     const wave = h('div', { class: 'wave' });
-    const row = h('div', { class: 'clip' }, btn, wave, h('small', { text: hm(c.t) + (Number.isFinite(c.rel) ? ` · +${c.rel} dB` : '') }), audio);
-    const it = { row, audio, wave: null };
+    const dot = h('i', { class: 'cdot', hidden: true }); // the kind of snoring there, once the sound picture is drawn
+    const row = h('div', { class: 'clip' }, btn, wave,
+      h('div', { class: 'when' }, h('b', { text: hm(c.t) }), h('small', {}, dot, Number.isFinite(c.rel) ? `+${c.rel} dB` : '')), audio);
+    const it = { row, audio, dot, wave: null };
     let frame = 0;
     const tick = () => { if (it.wave) it.wave.progress(audio.currentTime / (audio.duration || 10)); if (!audio.paused) frame = requestAnimationFrame(tick); };
-    const show = (on) => { row.classList.toggle('on', on); btn.textContent = on ? '\u275A\u275A' : '\u25B6\uFE0E'; btn.setAttribute('aria-label', `${on ? 'Pause' : 'Play'} the clip from ${hm(c.t)}`); };
+    const show = (on) => {
+      row.classList.toggle('on', on);
+      btn.replaceChildren(icon(on ? 'pause' : 'play'));
+      btn.setAttribute('aria-label', `${on ? 'Pause' : 'Play'} the clip from ${hm(c.t)}`);
+      for (const f of listeners) f(i, on);
+    };
     audio.addEventListener('play', () => { show(true); cancelAnimationFrame(frame); tick(); });
     audio.addEventListener('pause', () => { show(false); cancelAnimationFrame(frame); tick(); });
     audio.addEventListener('ended', () => { audio.currentTime = 0; if (it.wave) it.wave.progress(0); });
@@ -1070,13 +1084,28 @@ function clipPlayer(clips) {
     }).catch(() => {});
     return it;
   });
+  // the first few rows, then "Show all N" for the rest (they follow on in time order)
+  const rest = items.slice(first);
+  const more = rest.length ? h('button', { type: 'button', class: 'show-all', text: `Show all ${items.length}` }) : null;
+  const expand = () => { for (const it of rest) it.row.hidden = false; if (more) more.remove(); };
+  for (const it of rest) it.row.hidden = true;
+  if (more) more.addEventListener('click', expand);
   return {
-    rows: items.map((it) => it.row),
-    play(i, scroll = false) {
+    rows: [...items.map((it) => it.row), more],
+    /** Play clip i, or pause it if it is playing; a row behind "Show all" comes out first. */
+    toggle(i) {
       const it = items[i];
       if (!it) return;
-      if (scroll) it.row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      it.start();
+      if (it.row.hidden) expand();
+      if (it.audio.paused) it.start(); else it.audio.pause();
+    },
+    /** f(i, on) whenever a clip starts or stops. */
+    onState(f) { listeners.push(f); },
+    /** The clip playing now, or null. */
+    now() { const k = items.findIndex((it) => !it.audio.paused); return k < 0 ? null : k; },
+    /** Colour each row's dot by the kind of snoring at its moment: kindAt(t) gives 0–3, or null for no dot. */
+    classify(kindAt) {
+      items.forEach((it, i) => { const k = kindAt(clips[i].t); it.dot.hidden = k === null; it.dot.className = 'cdot c' + (k ?? 0); });
     },
   };
 }
@@ -1119,6 +1148,8 @@ async function renderTrends(rangeArg) {
   const rowCount = key === '30' ? 30 : 60;
   const lastDay = sdays.length ? sdays[sdays.length - 1].date : Date.now();
   const rows = diaryRows(all, lastDay, rowCount);
+  let diaryDays = rows.length; // the diary leaves off the empty days before the first one with sleep
+  while (diaryDays > 1 && !rows[diaryDays - 1].segs.length) diaryDays--;
   const rowKeys = new Set(rows.map((r) => r.key));
   const reg = regularity(sleepDays(all).filter((d) => rowKeys.has(d.key)));
   const wkend = weekendSplit(sdays);
@@ -1179,7 +1210,7 @@ async function renderTrends(rangeArg) {
       card(`Days against your ${hoursText(goal())} goal`, `${counts.n} days`, splitKey),
       card('Sleep per day', null, sleepChartBox,
         h('p', { class: 'hint', text: 'A day = the night that ended that morning + that day’s naps. It’s time in bed, so it includes falling asleep and any time awake; days with nothing recorded are left out, not counted as zero.' })),
-      card('Sleep diary', `${rowCount} days · total at right`, diary,
+      card('Sleep diary', `${diaryDays} days · total at right`, diary,
         reg.n ? h('p', { class: 'hint', text: `Over these ${reg.n} night${reg.n === 1 ? '' : 's'}: usually in bed ${clockFrom6pm(reg.bedMin)}, up ${clockFrom6pm(reg.wakeMin)}` + (Number.isFinite(reg.wakeSd) ? `; wake time varies by about ±${Math.round(reg.wakeSd)} min (standard deviation: about 2 days in 3 fall within it).` : '.') }) : null),
       card('Sleep by weekday', null, wkSleep,
         wkend.weekend.n && wkend.weekdays.n ? h('p', { class: 'hint', text: `Weekends (Sat and Sun, after Friday and Saturday nights): ${hrs(wkend.weekend.avg)} a day over ${wkend.weekend.n} days. Mon–Fri: ${hrs(wkend.weekdays.avg)} over ${wkend.weekdays.n} days.` }) : null),
@@ -1190,7 +1221,7 @@ async function renderTrends(rangeArg) {
       stat('Recorded a night', Number.isFinite(hd.avgHours) ? hd.avgHours.toFixed(1) + ' h' : '–', 'average'),
       card('Snoring per night', null, trend,
         nights.some((n) => n.source === 'imported') && nights.some((n) => n.source === 'bedside')
-          ? h('p', { class: 'hint', text: 'Imported nights and bedside nights come from different detectors, so their percentages are not on the same scale. Compare trends within each, not the levels.' }) : null),
+          ? h('p', { class: 'hint', text: 'Different detectors: compare each source’s trend, not their levels.' }) : null),
       card('Snoring by weekday', 'evening the night started', wk),
     ) : h('p', { class: 'muted', text: 'No recorded nights in this range.' }),
     h('h2', { text: 'Tags' }),
@@ -1207,8 +1238,7 @@ async function renderTrends(rangeArg) {
     sleepTrendChart(sleepChartBox, sdays, { goal: goal() });
     diaryChart(diary, rows, { bandOf, goal: goal(), totalOf: (k) => byKey.get(k)?.totalSec || 0 });
     weekdayChart(wkSleep, byWeekdaySleep(sdays), {
-      ...HOURS, colorOf: (avg) => BAND_COLORS[sleepBand(avg * 3600, goal())],
-      legend: [{ label: 'bar colour = the band of that weekday’s average', color: '#9c9c9c' }],
+      ...HOURS, goal: goal(), colorOf: (avg) => BAND_COLORS[sleepBand(avg * 3600, goal())],
     });
     if (nights.length) { trendChart(trend, nights, bySource); weekdayChart(wk, byWeekday(nights)); }
   });

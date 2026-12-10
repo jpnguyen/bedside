@@ -162,10 +162,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 #toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--tab-h) + 16px + env(safe-area-inset-bottom)); background: #2a2a2a; border: 1px solid #444; border-radius: 12px; padding: 12px 14px; z-index: 200; max-width: 600px; margin: 0 auto; }
 audio { width: 100%; height: 44px; }
 .clip { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.clip[hidden] { display: none; }
 .card-h + .clip { border-top: 0; }
 .clip small { color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.clip .play { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 0.9rem; }
-.clip.on .play { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
+.clip .play { width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+.clip .play svg { width: 18px; height: 18px; display: block; fill: currentColor; }
+.clip.on .play { background: var(--text); border-color: var(--text); color: #111; }
 .clip .wave { min-height: 40px; }
 .clip .wave svg { display: block; width: 100%; height: 40px; cursor: pointer; touch-action: pan-y; }
 .clip-mark { cursor: pointer; }
@@ -336,3 +338,30 @@ details.card[open] > summary span b { display: none; }
 .danger-zone { margin-top: var(--s5); }
 .danger-zone p { margin: 0 0 var(--s2); }
 details.more .set-row { border-top: 0; padding-top: 0; }
+
+/* charts (0.1.19): a readout line above each chart, legend shapes, clip rows */
+.readout { display: flex; align-items: center; gap: var(--s2); min-height: 36px; margin-bottom: var(--s1); font-size: 0.8rem; line-height: 1.35; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.readout.has-act { min-height: 44px; }
+.readout .ro-text { flex: 1; min-width: 0; }
+.readout b { color: var(--text); font-weight: 600; margin-right: 6px; }
+.readout button { flex: none; }
+.chart text { font-variant-numeric: tabular-nums; }
+.legend .key + .key { margin-left: -2px; }
+.key-dot { width: 8px; height: 8px; border-radius: 50%; }
+.key-hollow { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid; background: none; }
+.key-zone { width: 14px; border-radius: 2px; }
+.key-faint { border: 1px solid; }
+.key-tri { width: 0; height: 0; border-radius: 0; background: none; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid var(--text); }
+.clip .when { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.clip .when b { font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.clip .when small { display: inline-flex; align-items: center; gap: 4px; }
+.cdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #6e6e6e; }
+.cdot[hidden] { display: none; }
+.cdot.c1 { background: #1b64be; }
+.cdot.c2 { background: #338ced; }
+.cdot.c3 { background: #9dc8f7; }
+button.show-all { width: 100%; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; color: var(--accent); font-size: 0.9rem; }
+.spark .end { fill: none; stroke-width: 6; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.spark.sleep .end { stroke: #2fc48a; }
+.spark.snore .end { stroke: #ff7948; }
+.spark.neutral .end { stroke: var(--text-2); }
