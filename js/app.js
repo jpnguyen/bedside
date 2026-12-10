@@ -4,18 +4,18 @@ import { Detector } from './detector.js';
 import { Recorder, recoverUnfinishedNight } from './recorder.js';
 import { db } from './db.js';
 import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge } from './io.js';
-import { nightTimeline, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark } from './charts.js';
+import { nightTimeline, soundChart, clipWave, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark } from './charts.js';
 import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
 import {
   isNap, isManual, isSnoreNight, bedTimes, inBedSec, timesEdited, dateKey, parseKey, dayKeyOf, sleepDays, diaryRows, mainNight,
   regularity, clockFrom6pm, byWeekdaySleep, weekendSplit, sleepSummary, manualId, manualRecord, checkTimes, tagSleep,
 } from './sleep.js';
-import { DEFAULTS, rescore } from './night.js';
+import { DEFAULTS, rescore, soundTrace } from './night.js';
 import { diagnose } from './diagnose.js';
-import { modelBoostDb } from './dsp.js';
+import { modelBoostDb, wavPeaks } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.14';
+export const VERSION = '0.1.15';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -725,19 +725,22 @@ async function renderNight(id) {
     ));
     kids.push(h('p', { class: 'muted', text: `Mild ${dur(n.mildSec)} · loud ${dur(n.loudSec)} · epic ${dur(n.epicSec)} · coughs ${n.coughEvents ?? 0} · room noise ${n.noiseFloorDb ?? '–'} dB` }));
     if (twin) kids.push(twin);
-    const chart = h('div');
-    kids.push(h('h2', { text: nap ? 'Through the nap' : 'Through the night' }), chart);
-    requestAnimationFrame(() => nightTimeline(chart, n));
     const log = await db.getFrames(n.id);
-    if (log && log.n) kids.push(...thresholdPreview(n, log, chart));
     const clips = await db.clipsFor(n.id);
+    const player = clipPlayer(clips);
+    const chart = h('div');
+    // the sound picture when the frame log is there to replay; the per-minute bars for nights from before 0.1.2
+    const draw = (rec, overrides = {}) => {
+      const tr = soundTrace(n, log, 170, overrides);
+      if (tr) soundChart(chart, tr, { clips, onClip: (i) => player.play(i, true) });
+      else nightTimeline(chart, rec);
+    };
+    kids.push(h('h2', { text: nap ? 'Through the nap' : 'Through the night' }), chart);
+    requestAnimationFrame(() => draw(n));
+    if (log && log.n) kids.push(...thresholdPreview(n, log, draw));
     kids.push(h('h2', { text: `Loudest moments (${clips.length})` }));
     if (!clips.length) kids.push(h('p', { class: 'muted', text: `No snoring clips saved for this ${what(n)}.` }));
-    for (const c of clips) {
-      const url = URL.createObjectURL(c.audio);
-      app.urls.push(url);
-      kids.push(h('div', { class: 'clip' }, h('small', { text: hm(c.t) }), h('audio', { controls: true, preload: 'none', src: url })));
-    }
+    kids.push(...player.rows);
   }
   kids.push(h('h2', { text: 'Times' }), editor.el);
   // tags, rating, notes
@@ -925,7 +928,7 @@ async function renderAdd(arg) {
 }
 
 /** Preview this night at another snore threshold (from its frame log); nothing is saved unless the button is used. */
-function thresholdPreview(n, log, chart) {
+function thresholdPreview(n, log, redraw) {
   const saved = (n.settings && n.settings.threshold) || DEFAULTS.threshold;
   const p100 = (v) => Math.round(v * 100) + '%';
   const range = h('input', { type: 'range', min: 0.2, max: 0.9, step: 0.05, value: saved, 'aria-label': 'Snore threshold for this night' });
@@ -936,7 +939,7 @@ function thresholdPreview(n, log, chart) {
     const thr = Math.round(Number(range.value) * 100) / 100;
     const same = Math.abs(thr - saved) < 0.001;
     const r = same ? n : rescore(n, log, { threshold: thr });
-    if (draw) nightTimeline(chart, r);
+    if (draw) redraw(r, same ? {} : { threshold: thr });
     const diff = r.snoreSec - n.snoreSec;
     out.textContent = same ? `Counted at ${p100(saved)}: snoring ${pct(n.snorePct)} (${dur(n.snoreSec)}).`
       : `At ${p100(thr)}: snoring ${pct(r.snorePct)} (${dur(r.snoreSec)}), ` + (diff === 0 ? `the same as at ${p100(saved)}` : `${dur(Math.abs(diff))} ${diff < 0 ? 'less' : 'more'} than at ${p100(saved)}`) + '. Preview only.';
@@ -950,6 +953,53 @@ function thresholdPreview(n, log, chart) {
     h('p', { class: 'hint', text: 'How sure the sound model must be before a moment counts as snoring. Slide to preview this night at another threshold; nothing changes until you tap the button.' }),
     range, out, apply,
   ];
+}
+
+/**
+ * The saved clips as rows: a play button, the clip's sound wave (tap it to play from there) and its time and loudness.
+ * One plays at a time. play(i, scroll) plays clip i, scrolling its row into view (a marker on the night's chart).
+ */
+function clipPlayer(clips) {
+  let current = null;
+  const items = clips.map((c) => {
+    const url = URL.createObjectURL(c.audio);
+    app.urls.push(url);
+    const audio = h('audio', { preload: 'none', src: url, hidden: true }); // in the row, so leaving the page stops it
+    const btn = h('button', { type: 'button', class: 'play', 'aria-label': `Play the clip from ${hm(c.t)}`, text: '\u25B6\uFE0E' });
+    const wave = h('div', { class: 'wave' });
+    const row = h('div', { class: 'clip' }, btn, wave, h('small', { text: hm(c.t) + (Number.isFinite(c.rel) ? ` · +${c.rel} dB` : '') }), audio);
+    const it = { row, audio, wave: null };
+    let frame = 0;
+    const tick = () => { if (it.wave) it.wave.progress(audio.currentTime / (audio.duration || 10)); if (!audio.paused) frame = requestAnimationFrame(tick); };
+    const show = (on) => { row.classList.toggle('on', on); btn.textContent = on ? '\u275A\u275A' : '\u25B6\uFE0E'; btn.setAttribute('aria-label', `${on ? 'Pause' : 'Play'} the clip from ${hm(c.t)}`); };
+    audio.addEventListener('play', () => { show(true); cancelAnimationFrame(frame); tick(); });
+    audio.addEventListener('pause', () => { show(false); cancelAnimationFrame(frame); tick(); });
+    audio.addEventListener('ended', () => { audio.currentTime = 0; if (it.wave) it.wave.progress(0); });
+    it.start = (from = null) => {
+      if (current && current !== it) current.audio.pause();
+      current = it;
+      if (from !== null) {
+        const at = () => { audio.currentTime = from * (audio.duration || 10); };
+        if (Number.isFinite(audio.duration)) at(); else audio.addEventListener('loadedmetadata', at, { once: true });
+      }
+      audio.play().catch(() => toast('This clip could not be played.'));
+    };
+    btn.addEventListener('click', () => (audio.paused ? it.start() : audio.pause()));
+    c.audio.arrayBuffer().then((buf) => {
+      const p = wavPeaks(buf, 90);
+      if (p) it.wave = clipWave(wave, p.peaks, { onSeek: (f) => it.start(f) });
+    }).catch(() => {});
+    return it;
+  });
+  return {
+    rows: items.map((it) => it.row),
+    play(i, scroll = false) {
+      const it = items[i];
+      if (!it) return;
+      if (scroll) it.row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      it.start();
+    },
+  };
 }
 
 /** Count every re-scorable night again at this threshold, and use it for future nights. Returns how many, or null if cancelled. */

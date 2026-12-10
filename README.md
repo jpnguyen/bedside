@@ -11,7 +11,8 @@ Snore tracking that stays on your phone. A small web app: add it to your Home Sc
 - Phone microphones (with their own processing off) record a quiet bedroom very quietly, around -85 dBFS, and YAMNet hears almost nothing below about -55 dBFS. So the model gets a copy of the audio boosted until the room's noise floor sits near -60 dBFS (at most +36 dB, and never so much that loud moments clip). Loudness itself is measured on the raw audio. Saved clips are raised to a listenable level.
 - Loudness is measured against the room's own noise floor (10th percentile over ~5 minutes) and split into mild / loud / epic. These bands are relative, not calibrated decibels.
 - A battery saver skips the model when the room is quiet.
-- The loudest moments (up to 12 a night, 30 s apart) are kept as 10-second WAV clips.
+- The loudest moments (up to 12 a night, 30 s apart) are kept as 10-second WAV clips. On the night's page each clip shows its sound wave (tap it to play from there).
+- A recorded night's page draws the night's sound from those 0.48 s moments (below): each slice as tall as its loudest moment above the room's noise floor, grey for other sounds, blue for snoring, with markers for the saved clips (tap one to play it).
 - The night is checkpointed every minute; if the app closes mid-night, the next launch saves what was recorded.
 - Every 0.48 s moment's snore score and sound level are kept (2 bytes, about 120 KB a night), so a night can be counted again at another threshold: preview it on the night's page, or re-score every night from Settings. Nights recorded before version 0.1.2 can't be re-scored.
 - Each night's page says when its numbers may not be trustworthy: clear sounds but almost no snoring found, implausibly high snoring, long gaps, or a model failure.

@@ -10,7 +10,7 @@ import { sleepBand, bandLegend, goalOf, hoursText, BAND_COLORS, BAND_NAMES } fro
 const NS = 'http://www.w3.org/2000/svg';
 const FONT = 13; // in chart units; a chart is 360 units wide, so this is about 12 px on a phone
 export const COLORS = {
-  mild: '#1b64be', loud: '#338ced', epic: '#9dc8f7',
+  mild: '#1b64be', loud: '#338ced', epic: '#9dc8f7', sound: '#6e6e6e', wave: '#5a5a5a',
   bedside: '#338ced', imported: '#e76624', night: '#338ced', nap: '#00a888',
   grid: '#2c2c2c', axis: '#5a5a5a', text: '#efefef', text2: '#9c9c9c', gap: '#383838', avg: '#efefef',
 };
@@ -95,10 +95,7 @@ export function nightTimeline(container, night) {
   if (!rows.length) { container.textContent = 'No timeline for this night.'; return; }
   const W = 360, H = 160, L = 34, R = 8, T = 12, B = 26;
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Snoring by minute across the night' }, container);
-  const defs = el('defs', {}, svg);
-  const pat = el('pattern', { id: 'hatch', width: 4, height: 4, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, defs);
-  el('rect', { width: 4, height: 4, fill: COLORS.gap }, pat);
-  el('line', { x1: 0, y1: 0, x2: 0, y2: 4, stroke: '#555', 'stroke-width': 1.5 }, pat);
+  hatchDef(svg);
   const pw = W - L - R, ph = H - T - B;
   const n = rows.length;
   const bw = pw / n;
@@ -145,6 +142,114 @@ export function nightTimeline(container, night) {
     { label: 'Mild', color: COLORS.mild }, { label: 'Loud', color: COLORS.loud }, { label: 'Epic', color: COLORS.epic },
     { label: 'Not recording', hatch: true },
   ]);
+}
+
+const hatchDef = (svg) => {
+  const pat = el('pattern', { id: 'hatch', width: 4, height: 4, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, el('defs', {}, svg));
+  el('rect', { width: 4, height: 4, fill: COLORS.gap }, pat);
+  el('line', { x1: 0, y1: 0, x2: 0, y2: 4, stroke: '#555', 'stroke-width': 1.5 }, pat);
+};
+
+/**
+ * A recorded night's sound (trace: soundTrace() in night.js): one column per slice of the night, as tall as its
+ * loudest moment above the room's background level; grey where nothing counted as snoring, the snoring colour where
+ * it did; hatched where the phone wasn't recording. opts.clips: saved clips [{ t }], marked along the top (clips
+ * close together share one marker, with a count); opts.onClip(i) plays clip i.
+ */
+export function soundChart(container, trace, opts = {}) {
+  container.replaceChildren();
+  container.classList.add('chart');
+  const W = 360, H = 180, L = 30, R = 8, T = 26, B = 26, TOP = 40;
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Sound through the night, with snoring in colour' }, container);
+  hatchDef(svg);
+  const pw = W - L - R, ph = H - T - B;
+  const n = trace.cols.length, bw = pw / n, span = trace.end - trace.start;
+  const X = (t) => L + ((t - trace.start) / span) * pw;
+  const Y = (db) => T + ph - (Math.min(Math.max(db, 0), TOP) / TOP) * ph;
+  for (const v of [0, 20, 40]) {
+    el('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: COLORS.grid, 'stroke-width': 1 }, svg);
+    text(svg, L - 5, Y(v) + 4, v ? `${v}` : '0', { 'text-anchor': 'end' });
+  }
+  text(svg, L - 5, T - 8, 'dB', { 'text-anchor': 'end' });
+  const fill = [COLORS.sound, COLORS.mild, COLORS.loud, COLORS.epic];
+  const w = Math.max(0.6, bw - (bw > 2.5 ? 0.8 : 0));
+  trace.cols.forEach((c, i) => {
+    const x = L + i * bw;
+    if (!c.n) { el('rect', { x, y: T, width: Math.max(bw, 0.6), height: ph, fill: 'url(#hatch)' }, svg); return; }
+    const y = Y(c.level);
+    el('rect', { x, y: Math.min(y, T + ph - 1), width: w, height: Math.max(1, T + ph - y), fill: fill[c.cls] }, svg);
+  });
+  // whole hours along the bottom (every 2 h for a long night), none crowding the edges
+  const stepH = span > 9 * 3600000 ? 2 : 1;
+  const first = new Date(trace.start); first.setMinutes(0, 0, 0); first.setHours(first.getHours() + 1);
+  for (let t = first.getTime(); t < trace.end; t += 3600000) {
+    if (new Date(t).getHours() % stepH) continue;
+    const x = X(t);
+    if (x < L + 14 || x > W - R - 14) continue;
+    el('line', { x1: x, x2: x, y1: T + ph, y2: T + ph + 4, stroke: COLORS.axis }, svg);
+    text(svg, x, H - 8, hhmm(t), { 'text-anchor': 'middle' });
+  }
+  const tip = tooltip(container);
+  const hit = el('rect', { x: L, y: T, width: pw, height: ph, fill: 'transparent' }, svg);
+  const kinds = ['no snoring counted', 'snoring: mild', 'snoring: loud', 'snoring: epic'];
+  onPoint(hit, (e) => {
+    const box = svg.getBoundingClientRect();
+    const i = Math.floor(((e.clientX - box.left) / box.width * W - L) / bw);
+    const c = trace.cols[i];
+    if (!c) return tip.hide();
+    const t0 = trace.start + (i / n) * span, t1 = trace.start + ((i + 1) / n) * span;
+    tip.show(e, c.n ? [`${hhmm(t0)}–${hhmm(t1)}`, `loudest ${Math.round(c.level)} dB above the room`, kinds[c.cls]] : [`${hhmm(t0)}–${hhmm(t1)}`, 'not recording']);
+  }, () => tip.hide());
+  // clip markers: a run of clips each under 14 units from the next shares one (at its middle), which plays the first;
+  // then any two markers still under 18 units apart merge, so neither the markers nor their counts overlap
+  const clips = (opts.clips || []).map((c, i) => ({ i, x: X(c.t), t: c.t })).filter((c) => c.x >= L && c.x <= W - R).sort((a, b) => a.x - b.x);
+  const mid = (g) => (g[0].x + g[g.length - 1].x) / 2;
+  const groups = [];
+  for (const c of clips) {
+    const g = groups[groups.length - 1];
+    if (g && (c.x - g[g.length - 1].x < 14 || c.x - mid(g) < 18)) g.push(c); else groups.push([c]);
+  }
+  for (const g of groups) {
+    const x = mid(g);
+    const a = el('g', { class: 'clip-mark', role: 'button', tabindex: 0, 'aria-label': g.length > 1 ? `Play the clips from ${hhmm(g[0].t)} (${g.length})` : `Play the clip from ${hhmm(g[0].t)}` }, svg);
+    el('rect', { x: x - 12, y: 0, width: 24, height: T + 2, fill: 'transparent' }, a);
+    el('path', { d: `M${x - 5},${T - 11}h10l-5,7z`, fill: COLORS.text }, a);
+    if (g.length > 1) text(a, x, T - 14, String(g.length), { 'text-anchor': 'middle', fill: COLORS.text, 'font-size': 10 });
+    const play = () => opts.onClip && opts.onClip(g[0].i);
+    a.addEventListener('click', play);
+    a.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); play(); } });
+  }
+  legend(container, [
+    { label: 'Other sound', color: COLORS.sound }, { label: 'Mild', color: COLORS.mild }, { label: 'Loud', color: COLORS.loud },
+    { label: 'Epic', color: COLORS.epic }, { label: 'Not recording', hatch: true },
+    ...(groups.length ? [{ label: '▾ saved clip: tap to play', color: 'transparent' }] : []),
+  ]);
+}
+
+let waveSeq = 0;
+/**
+ * A clip's sound wave: peaks (0–1, from wavPeaks in dsp.js) as bars mirrored around the middle; the played part in
+ * the accent colour. Tap or drag to seek: opts.onSeek(fraction). Returns { progress(fraction) }.
+ */
+export function clipWave(container, peaks, opts = {}) {
+  container.replaceChildren();
+  const W = 240, H = 40, n = peaks.length, bw = W / n, id = 'wv' + ++waveSeq;
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' }, container);
+  const cut = el('rect', { x: 0, y: 0, width: 0, height: H }, el('clipPath', { id }, el('defs', {}, svg)));
+  const bars = (parent, color) => {
+    for (let i = 0; i < n; i++) {
+      const hgt = Math.max(1.5, peaks[i] * (H - 4));
+      el('rect', { x: i * bw + 0.4, y: (H - hgt) / 2, width: Math.max(0.8, bw - 0.9), height: hgt, rx: 0.8, fill: color }, parent);
+    }
+  };
+  bars(svg, COLORS.wave);
+  bars(el('g', { 'clip-path': `url(#${id})` }, svg), COLORS.bedside);
+  const seek = (e) => {
+    const box = svg.getBoundingClientRect();
+    if (opts.onSeek && box.width) opts.onSeek(Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)));
+  };
+  svg.addEventListener('pointerdown', seek);
+  return { progress(f) { cut.setAttribute('width', String(Math.max(0, Math.min(1, f || 0)) * W)); } };
 }
 
 /** Snore % per night (faint dots) with a 14-day rolling average per source. */

@@ -65,9 +65,11 @@ export class NightAggregator {
    * @param {(c:{t:number, db:number, rel:number}) => void} [o.onSnorePeak] called once per committed snore run
    * @param {boolean} [o.keepLog] keep a FrameLog (recording); off when re-scoring
    * @param {'night'|'nap'} [o.kind] a nap is saved with kind 'nap'
+   * @param {(t:number, cls:number) => void} [o.onCommit] called for each frame counted as snoring (1 mild, 2 loud, 3 epic)
    */
-  constructor({ id, start, settings = {}, onSnorePeak = null, keepLog = false, kind = 'night' }) {
+  constructor({ id, start, settings = {}, onSnorePeak = null, keepLog = false, kind = 'night', onCommit = null }) {
     this.id = id;
+    this.onCommit = onCommit; // (t, cls 1 mild · 2 loud · 3 epic) for each frame counted as snoring
     this.kind = kind;
     this.start = start;
     this.s = { ...DEFAULTS, ...settings };
@@ -149,9 +151,11 @@ export class NightAggregator {
   commit(fr) {
     const b = this.bin(fr.t);
     b.snore += FRAME_SEC;
-    if (fr.rel < this.s.mildBelow) b.mild += FRAME_SEC;
-    else if (fr.rel < this.s.epicFrom) b.loud += FRAME_SEC;
-    else b.epic += FRAME_SEC;
+    let cls;
+    if (fr.rel < this.s.mildBelow) { b.mild += FRAME_SEC; cls = 1; }
+    else if (fr.rel < this.s.epicFrom) { b.loud += FRAME_SEC; cls = 2; }
+    else { b.epic += FRAME_SEC; cls = 3; }
+    if (this.onCommit) this.onCommit(fr.t, cls);
     if (!this.segPeak || fr.db > this.segPeak.db) this.segPeak = fr;
     this.segCount++;
     if (this.segCount >= 20) this.emitPeak();
@@ -295,6 +299,43 @@ export function rescore(record, log, overrides = {}) {
     snoreSec: s.snoreSec, snorePct: s.snorePct, mildSec: s.mildSec, loudSec: s.loudSec, epicSec: s.epicSec, index: s.index,
     timeline,
   };
+}
+
+/**
+ * A saved night's sound, drawn as `cols` columns from its start to its end: for each column, the loudest moment in dB
+ * above the room's background level, and the loudest kind of snoring counted there (0 none, 1 mild, 2 loud, 3 epic),
+ * found by replaying the frame log exactly as rescore() does. A column with no frames is time not recorded (n = 0).
+ * overrides: other settings to count with (the per-night threshold preview). Null when there's no log to replay.
+ */
+export function soundTrace(record, log, cols = 170, overrides = {}) {
+  if (!log || !log.n || !log.marks.length || log.marks[0][0] !== 0 || !(record.end > record.start)) return null;
+  const settings = { ...DEFAULTS, ...(record.settings || {}), ...overrides };
+  const span = record.end - record.start;
+  const out = Array.from({ length: cols }, () => ({ level: 0, cls: 0, n: 0 }));
+  const col = (t) => Math.min(cols - 1, Math.max(0, Math.floor(((t - record.start) / span) * cols)));
+  const agg = new NightAggregator({
+    id: record.id, start: record.start, settings,
+    onCommit: (t, cls) => { const c = out[col(t)]; if (cls > c.cls) c.cls = cls; },
+  });
+  const floors = floorsFor(log);
+  let k = -1;
+  for (let i = 0; i < log.n; i++) {
+    if (k + 1 < log.marks.length && log.marks[k + 1][0] === i) {
+      k++;
+      if (log.marks[k][2]) agg.flushRun();
+    }
+    const m = log.marks[k];
+    const v = log.sc[i];
+    const t = record.start + m[1] + (i - m[0]) * FRAME_MS;
+    const db = -log.db[i] / 2;
+    const c = out[col(t)];
+    c.n++;
+    if (db - floors[i] > c.level) c.level = db - floors[i];
+    agg.addFrame({ t, db, floor: floors[i], snore: v === NOT_ANALYSED ? 0 : v / 200, analysed: v !== NOT_ANALYSED });
+  }
+  agg.flushRun();
+  for (const c of out) c.level = round1(c.level);
+  return { start: record.start, end: record.end, cols: out };
 }
 
 /**

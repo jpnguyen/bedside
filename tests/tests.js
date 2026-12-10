@@ -2,8 +2,8 @@
 // on ESC-50 clips and a simulated night through the same windowing the recorder uses.
 // Open tests/index.html (add ?bench=1 to run the benchmark). Results also go to window.__results.
 
-import { Resampler, dbfs, encodeWav, SampleRing, RollingPercentile, modelBoostDb, applyGain, normalizeGainDb, peak } from '../js/dsp.js';
-import { NightAggregator, ClipKeeper, TL, DEFAULTS, rescore, NOT_ANALYSED } from '../js/night.js';
+import { Resampler, dbfs, encodeWav, SampleRing, RollingPercentile, modelBoostDb, applyGain, normalizeGainDb, peak, wavPeaks } from '../js/dsp.js';
+import { NightAggregator, ClipKeeper, TL, DEFAULTS, rescore, NOT_ANALYSED, soundTrace, FRAME_MS } from '../js/night.js';
 import { diagnose } from '../js/diagnose.js';
 import { parseCsv, parseImport, upgradeNight, mergeImported, nightsToCsv, readBackup, makeBackup, sanitizeSettings, sanitizeNight, sanitizeFrames, toB64, backupAge } from '../js/io.js';
 import { rolling, byWeekday, tagComparison, nightOf, headline } from '../js/stats.js';
@@ -309,6 +309,42 @@ async function unit() {
     }
     const empty = { id: 'e', start: 0, snoreSec: 5 };
     ok(rescore(empty, { n: 0, marks: [] }, { threshold: 0.9 }) === empty, 'no log: unchanged');
+  });
+  await test('sound picture: loudness per column, snoring coloured, gaps empty', () => {
+    const start = Date.UTC(2026, 0, 1, 22), end = start + 3600000, min = 60000; // one hour, one column a minute
+    const a = new NightAggregator({ id: 'n', start, keepLog: true });
+    let i = 0, gapped = false;
+    for (let t = start; t < end; t += FRAME_MS, i++) {
+      if (t >= start + 30 * min && t < start + 40 * min) { // minutes 30–39 not recorded
+        if (!gapped) { a.addGap(start + 30 * min, start + 40 * min, 'paused'); a.breakRun(); gapped = true; }
+        continue;
+      }
+      const snoring = t >= start + 10 * min && t < start + 15 * min && i % 8 < 3; // minutes 10–14: 20 dB over the room
+      a.addFrame({ t, db: snoring ? -40 : -60, snore: snoring ? 0.8 : 0.05, cough: 0, speech: 0, sneeze: 0 });
+    }
+    a.flushRun();
+    const rec = a.toRecord(end), log = a.log.snapshot('n');
+    const tr = soundTrace(rec, log, 60);
+    ok(tr && tr.cols.length === 60, 'columns');
+    for (let m = 10; m < 15; m++) { ok(tr.cols[m].cls === 2, `minute ${m} loud, got ${tr.cols[m].cls}`); near(tr.cols[m].level, 20, 1.5, `minute ${m} level`); }
+    for (const m of [0, 9, 15, 29, 45, 59]) ok(tr.cols[m].cls === 0 && tr.cols[m].level < 1 && tr.cols[m].n > 0, `minute ${m} quiet`);
+    for (let m = 30; m < 40; m++) ok(tr.cols[m].n === 0, `minute ${m} not recorded`);
+    ok(tr.cols.every((c, m) => (c.cls > 0) === (rec.timeline[m][TL.snore] > 0)), 'coloured exactly where the night counted snoring');
+    ok(soundTrace(rec, log, 60, { threshold: 0.9 }).cols.every((c) => c.cls === 0), 'a stricter threshold counts none');
+    ok(soundTrace(rec, null) === null && soundTrace(rec, { n: 0, marks: [] }) === null, 'no log: null');
+  });
+  await test('clip sound wave: a WAV outlined, loudest where the burst is', () => {
+    const rate = 16000, x = new Float32Array(rate * 10);
+    for (let k = 0; k < x.length; k++) x[k] = (k >= 6 * rate && k < 6.2 * rate ? 0.8 : 0.01) * Math.sin(k / 3);
+    const p = wavPeaks(encodeWav(x, rate), 100);
+    ok(p && p.peaks.length === 100, 'bars');
+    near(p.sec, 10, 0.001, 'length in seconds');
+    const top = p.peaks.indexOf(Math.max(...p.peaks));
+    ok(top === 60 || top === 61, 'loudest bar at 6 s, got ' + top);
+    near(Math.max(...p.peaks), 1, 1e-6, 'scaled so the loudest is 1');
+    ok(p.peaks[10] < 0.05, 'quiet part stays low');
+    ok(wavPeaks(new ArrayBuffer(10)) === null, 'too short: null');
+    ok(wavPeaks(new TextEncoder().encode('RIFF\0\0\0\0WAVEjunk'.padEnd(60, ' ')).buffer) === null, 'no data chunk: null');
   });
   await test('backup carries frame logs and rejects broken ones', () => {
     const a = new NightAggregator({ id: 'n1', start: 1000, keepLog: true });
