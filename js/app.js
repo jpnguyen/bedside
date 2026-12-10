@@ -15,7 +15,7 @@ import { diagnose } from './diagnose.js';
 import { modelBoostDb, wavPeaks } from './dsp.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.17';
+export const VERSION = '0.1.18';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -138,8 +138,9 @@ async function route() {
   } catch (e) {
     view().replaceChildren(h('h1', { text: 'Something went wrong' }), h('p', { class: 'muted', text: String(e && e.message || e) }));
   }
-  if (name !== app.lastRoute) window.scrollTo(0, 0);
-  app.lastRoute = name;
+  // a new page starts at the top; the same page drawn again (after a save) keeps its place
+  if (location.hash !== app.lastRoute) window.scrollTo(0, 0);
+  app.lastRoute = location.hash;
   view().focus({ preventScroll: true });
 }
 
@@ -361,18 +362,15 @@ async function logNap(btn, min) {
   route();
 }
 /** The same night from the other source (bedside or an imported history), as a card: for checking one against the other. */
-async function sameNightOther(n) {
+function sameNightOther(n, all) {
   const ov = (x) => Math.min(x.end, n.end) - Math.max(x.start, n.start);
-  const o = (await db.allNights()).filter((x) => x.source !== n.source && isSnoreNight(x) && ov(x) > 0).sort((a, b) => ov(b) - ov(a))[0];
+  const o = all.filter((x) => x.source !== n.source && isSnoreNight(x) && ov(x) > 0).sort((a, b) => ov(b) - ov(a))[0];
   if (!o) return null;
-  const overlap = ov(o) / 1000;
-  const name = o.source === 'imported' ? 'the imported history' : 'bedside';
   return h('a', { class: 'card', href: nightHref(o) },
-    h('div', { class: 'muted', text: `Same night in ${name}: ${hm(o.start)} – ${hm(o.end)}, overlapping ${dur(overlap)}` }),
-    h('div', { class: 'tiles' }, tile(pct(o.snorePct), 'snoring'), tile(dur(o.snoreSec), 'snore time'), tile(dur(o.monitoredSec), 'recorded')),
-  );
+    h('div', { class: 'card-h' }, h('h2', { text: o.source === 'imported' ? 'Same night, imported' : 'Same night in bedside' }), h('span', { text: '›' })),
+    h('div', { class: 'mini flat' }, mini(pct(o.snorePct), 'snoring'), mini(dur(o.snoreSec), 'snore time'), mini(dur(o.monitoredSec), 'recorded')),
+    h('p', { class: 'hint', text: `${hm(o.start)} – ${hm(o.end)}, overlapping this one by ${dur(ov(o) / 1000)}` }));
 }
-const tile = (big, small) => h('div', { class: 'tile' }, h('b', { text: big }), h('span', { text: small }));
 
 async function loadTestBuffer() {
   const base = '.private/testdata/';
@@ -685,108 +683,159 @@ function calendar(all, mode) {
 }
 
 // ---------- One night ----------
+/** "Wed, Dec 9", with the year only when it isn't this year (so a title fits on one line). */
+function dayName(ms) {
+  const d = new Date(ms);
+  const o = { weekday: 'short', month: 'short', day: 'numeric' };
+  if (d.getFullYear() !== new Date().getFullYear()) o.year = 'numeric';
+  return d.toLocaleDateString(undefined, o);
+}
+/** A number over its caption, for a .mini row. */
+const mini = (big, small) => h('div', {}, h('b', { text: big }), h('span', { text: small }));
+
+/**
+ * One night or nap (0.1.18: built like the dashboard). Hero card with the main numbers, notes and warnings, the night's
+ * sound picture with the threshold preview folded under it, the clips, the owner's notes, the times (folded) and,
+ * apart from the rest, delete.
+ */
 async function renderNight(id) {
   const n = await db.getNight(id);
   if (!n) { setView(h('h1', { text: 'Not found' }), h('a', { href: '#nights', text: 'Back to nights' })); return; }
+  const all = await db.allNights();
   const t = bedTimes(n);
-  const nap = isNap(n), manual = isManual(n);
-  const sub = [`${hm(t.start)} – ${hm(t.end)}`, `${dur(inBedSec(n))} ${bedWord(n)}`];
-  if (n.source === 'imported') sub.push('imported from another app');
-  if (manual) sub.push('entered by hand');
-  if (timesEdited(n)) sub.push(`times fixed (recorded ${hm(n.start)} – ${hm(n.end)})`);
+  const nap = isNap(n), manual = isManual(n), imported = n.source === 'imported';
   const dk = dayKeyOf(n);
+  const day = sleepDays(all.filter((x) => dayKeyOf(x) === dk))[0];
   const editor = timesEditor(n);
+  const src = [manual ? 'entered by hand' : imported ? 'imported from another app' : 'recorded by bedside'];
+  if (timesEdited(n)) src.push(`times fixed (recorded ${hm(n.start)} – ${hm(n.end)})`);
   const kids = [
-    h('a', { href: '#nights', class: 'muted', text: '‹ Nights' }),
-    h('h1', { text: nap ? 'Nap · ' + dayLabel(t.start) : 'Night of ' + nightLabel(t.start) }),
-    h('p', { class: 'muted', text: sub.join(' · ') }),
-    h('p', {}, h('a', { href: '#day/' + dk, text: `Counts toward ${shortDay(parseKey(dk).getTime())} ›` })),
+    h('a', { href: '#nights', class: 'back', text: '‹ Nights' }),
+    h('div', { class: 'top stack' },
+      h('h1', { text: nap ? 'Nap · ' + dayName(t.start) : 'Night of ' + dayName(nightOf(t.start).getTime()) }),
+      h('span', { class: 'src', text: src.join(' · ') })),
   ];
-  const twin = !nap && !manual ? await sameNightOther(n) : null;
-  for (const d of diagnose(n)) {
-    kids.push(h('div', { class: d.level === 'warn' ? 'card warn' : 'card note' }, d.text,
-      d.action === 'times' ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'small', onclick: () => editor.focus() }, 'Fix the times')) : null));
-  }
+
+  // hero: time in bed and, for a recording, snoring; then the day it counts toward
+  const bedHero = h('div', { class: 'herotext' },
+    h('span', { class: 'lab', text: nap ? 'Nap' : 'In bed' }), h('span', { class: 'num', text: dur(inBedSec(n)) }),
+    h('span', { class: 'time', text: `${hm(t.start)} → ${hm(t.end)}` }));
+  const dayWord = shortDay(parseKey(dk).getTime());
+  const counts = h('div', { class: 'rows in-card' }, h('a', { href: '#day/' + dk, 'aria-label': `Counts toward ${dayWord}` + (day ? `: ${dur(day.totalSec)} of sleep that day` : '') },
+    h('span', {}, 'Counts toward ', h('b', { text: dayWord })),
+    h('span', { class: 'go', text: (day ? `${dur(day.totalSec)} in all ` : '') + '›' })));
+  const hero = h('div', { class: 'card' });
   if (manual) {
-    kids.push(h('div', { class: 'tiles' }, tile(dur(inBedSec(n)), bedWord(n))),
-      h('p', { class: 'hint', text: 'Entered by hand: times only, so no snoring numbers, and left out of the snoring averages.' }));
-  } else if (n.source === 'imported') {
-    kids.push(h('div', { class: 'tiles' },
-      tile(dur(inBedSec(n)), bedWord(n)), tile(pct(n.snorePct), 'snoring'), tile(dur(n.snoreSec), 'snore time'),
-      tile(Number.isFinite(n.appScore) ? n.appScore.toFixed(1) : '–', 'app’s score'),
-      tile(n.breathLabel || '–', 'breathing'), tile(Number.isFinite(n.bdi) && n.bdi > 0 ? n.bdi.toFixed(1) : '–', 'breathing dist./h'),
-    ));
-    kids.push(h('p', { class: 'muted', text: `Recorded ${dur(n.monitoredSec)}` }));
-    if (twin) kids.push(twin);
+    hero.append(bedHero, counts, h('p', { class: 'hint', text: 'Entered by hand: times only, so no snoring numbers, and left out of the snoring averages.' }));
   } else {
-    kids.push(h('div', { class: 'tiles' },
-      tile(dur(inBedSec(n)), bedWord(n)), tile(pct(n.snorePct), 'snoring'), tile(dur(n.snoreSec), 'snore time'),
-      tile(dur(n.monitoredSec), 'recorded'), tile(dur(n.gapSec), 'not recording'), tile(Number.isFinite(n.index) ? n.index.toFixed(1) : '–', 'snore index'),
-    ));
-    kids.push(h('p', { class: 'muted', text: `Mild ${dur(n.mildSec)} · loud ${dur(n.loudSec)} · epic ${dur(n.epicSec)} · coughs ${n.coughEvents ?? 0} · room noise ${n.noiseFloorDb ?? '–'} dB` }));
-    if (twin) kids.push(twin);
+    const step = snoreStep(n.snorePct);
+    hero.append(h('div', { class: 'pair' }, bedHero, h('div', { class: 'herotext' },
+      h('span', { class: 'lab', text: 'Snoring' }), h('span', { class: 'num', text: pct(n.snorePct) }),
+      h('span', { class: 'band-tag small-tag' + (step ? ' s' + step : '') }, h('i'), `${dur(n.snoreSec)} of snoring`))));
+    if (imported) {
+      hero.append(
+        h('div', { class: 'mini' },
+          mini(Number.isFinite(n.appScore) ? n.appScore.toFixed(1) : '–', 'app’s score'),
+          mini(n.breathLabel || '–', 'breathing'),
+          mini(Number.isFinite(n.bdi) && n.bdi > 0 ? n.bdi.toFixed(1) : '–', 'breathing dist./h')),
+        counts,
+        h('p', { class: 'hint', text: `Recorded ${dur(n.monitoredSec)}. Imported nights bring numbers only: no sound picture and no clips.` }));
+    } else {
+      const thr = (n.settings && n.settings.threshold) || DEFAULTS.threshold;
+      hero.append(
+        h('div', { class: 'mini' },
+          mini(dur(n.monitoredSec), 'recorded'), mini(dur(n.gapSec), 'not recording'),
+          mini(Number.isFinite(n.index) ? n.index.toFixed(1) : '–', 'snore index')),
+        counts,
+        h('details', { class: 'more' }, h('summary', { text: 'More numbers' }),
+          h('div', { class: 'mini flat' }, mini(dur(n.mildSec), 'mild'), mini(dur(n.loudSec), 'loud'), mini(dur(n.epicSec), 'epic')),
+          h('div', { class: 'mini' },
+            mini(String(n.coughEvents ?? 0), 'coughs'),
+            mini(Number.isFinite(n.noiseFloorDb) ? `${n.noiseFloorDb} dB` : '–', 'room noise'),
+            mini(Math.round(thr * 100) + '%', 'threshold used')),
+          h('p', { class: 'hint', text: 'Snore index: minutes of snoring per hour recorded, with loud counted twice and epic three times. Room noise: the quiet level the phone hears in the room, which loudness is measured from (not calibrated, so compare nights, not other apps).' })));
+    }
+  }
+  kids.push(hero);
+
+  for (const d of diagnose(n)) {
+    kids.push(h('div', { class: 'card notice' + (d.level === 'warn' ? ' warn' : '') }, h('span', { text: d.text }),
+      d.action === 'times' ? h('button', { type: 'button', class: 'small', onclick: () => editor.focus() }, 'Fix the times') : null));
+  }
+  if (!nap && !manual) { const twin = sameNightOther(n, all); if (twin) kids.push(twin); }
+
+  if (!manual && !imported) {
     const log = await db.getFrames(n.id);
     const clips = await db.clipsFor(n.id);
     const player = clipPlayer(clips);
-    const chart = h('div');
+    const chart = h('div', { class: 'chart' });
+    const note = h('span');
     // the sound picture when the frame log is there to replay; the per-minute bars for nights from before 0.1.2
     const draw = (rec, overrides = {}) => {
       const tr = soundTrace(n, log, 170, overrides);
       if (tr) soundChart(chart, tr, { clips, onClip: (i) => player.play(i, true) });
       else nightTimeline(chart, rec);
+      note.textContent = tr ? 'sound above the room' : 'snoring per minute';
     };
-    kids.push(h('h2', { text: nap ? 'Through the nap' : 'Through the night' }), chart);
+    kids.push(h('div', { class: 'card' },
+      h('div', { class: 'card-h' }, h('h2', { text: nap ? 'Through the nap' : 'Through the night' }), note),
+      chart,
+      log && log.n ? thresholdPreview(n, log, draw) : null));
     requestAnimationFrame(() => draw(n));
-    if (log && log.n) kids.push(...thresholdPreview(n, log, draw));
-    kids.push(h('h2', { text: `Loudest moments (${clips.length})` }));
-    if (!clips.length) kids.push(h('p', { class: 'muted', text: `No snoring clips saved for this ${what(n)}.` }));
-    kids.push(...player.rows);
+    kids.push(h('div', { class: 'card' },
+      h('div', { class: 'card-h' }, h('h2', { text: 'Loudest moments' }), h('span', { text: clips.length ? `${clips.length} clip${clips.length === 1 ? '' : 's'} · 10 s each` : '' })),
+      clips.length ? player.rows : h('p', { class: 'hint', text: `No snoring clips saved for this ${what(n)}.` })));
   }
-  kids.push(h('h2', { text: 'Times' }), editor.el);
-  // tags, rating, notes
-  kids.push(h('h2', { text: 'Tags' }));
-  const tags = new Set(n.tags || []);
-  const all = [...new Set([...app.settings.tagSet, ...tags])];
-  const chipBox = h('div', { class: 'chips' });
-  const saveTags = async () => { n.tags = [...tags]; await db.putNight(n); };
-  for (const t of all) {
-    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': tags.has(t) ? 'true' : 'false', text: t });
-    b.addEventListener('click', async () => { if (tags.has(t)) tags.delete(t); else tags.add(t); b.setAttribute('aria-pressed', tags.has(t) ? 'true' : 'false'); await saveTags(); });
-    chipBox.append(b);
-  }
-  const newTag = h('input', { type: 'text', placeholder: 'New tag', maxlength: 40, 'aria-label': 'New tag' });
-  const addTag = h('button', { type: 'button', class: 'small', text: 'Add' });
-  addTag.addEventListener('click', async () => {
-    const t = newTag.value.trim();
-    if (!t) return;
-    tags.add(t); await saveTags();
-    if (!app.settings.tagSet.includes(t)) { app.settings.tagSet.push(t); await saveSettings(); }
-    route();
-  });
-  kids.push(chipBox, h('div', { class: 'row' }, newTag, addTag));
-  kids.push(h('h2', { text: 'How rested? (1–5)' }));
-  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Rest rating' });
+
+  // the owner's notes: how rested, tags, notes; each saves at once
+  const seg = h('div', { class: 'seg rate', role: 'group', 'aria-labelledby': 'rest-l' });
   for (let i = 1; i <= 5; i++) {
     const b = h('button', { type: 'button', 'aria-pressed': n.rating === i ? 'true' : 'false', text: String(i) });
     b.addEventListener('click', async () => { n.rating = n.rating === i ? null : i; await db.putNight(n); seg.querySelectorAll('button').forEach((x, j) => x.setAttribute('aria-pressed', n.rating === j + 1 ? 'true' : 'false')); });
     seg.append(b);
   }
-  kids.push(seg);
-  kids.push(h('h2', { text: 'Notes' }));
-  const notes = h('textarea', { maxlength: 2000, 'aria-label': 'Notes' });
+  const tags = new Set(n.tags || []);
+  const chipBox = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tags' });
+  const saveTags = async () => { n.tags = [...tags]; await db.putNight(n); };
+  for (const tg of [...new Set([...app.settings.tagSet, ...tags])]) {
+    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': tags.has(tg) ? 'true' : 'false', text: tg });
+    b.addEventListener('click', async () => { if (tags.has(tg)) tags.delete(tg); else tags.add(tg); b.setAttribute('aria-pressed', tags.has(tg) ? 'true' : 'false'); await saveTags(); });
+    chipBox.append(b);
+  }
+  const newTag = h('input', { type: 'text', placeholder: 'New tag', maxlength: 40, 'aria-label': 'New tag' });
+  const addTag = h('button', { type: 'button', text: 'Add' });
+  addTag.addEventListener('click', async () => {
+    const tg = newTag.value.trim();
+    if (!tg) return;
+    tags.add(tg); await saveTags();
+    if (!app.settings.tagSet.includes(tg)) { app.settings.tagSet.push(tg); await saveSettings(); }
+    route();
+  });
+  const notes = h('textarea', { id: 'night-notes', maxlength: 2000 });
   notes.value = n.notes || '';
   notes.addEventListener('change', async () => { n.notes = notes.value; await db.putNight(n); toast('Saved'); });
-  kids.push(notes);
-  kids.push(h('div', { class: 'row' }, h('button', { type: 'button', class: 'danger', onclick: async () => {
-    if (!confirm(`Delete this ${what(n)}${manual ? '' : ' and its clips'}? This cannot be undone.`)) return;
-    await db.deleteNight(n.id); location.hash = '#nights';
-  } }, `Delete ${what(n)}`)));
+  kids.push(h('div', { class: 'card' },
+    h('div', { class: 'card-h' }, h('h2', { text: 'Your notes' }), h('span', { text: 'saved as you go' })),
+    h('span', { class: 'sub', id: 'rest-l', text: 'How rested?' }), seg,
+    h('div', { class: 'ends' }, h('span', { text: '1 = worn out' }), h('span', { text: '5 = fresh' })),
+    h('span', { class: 'sub', text: 'Tags' }), chipBox, h('div', { class: 'tag-new' }, newTag, addTag),
+    h('label', { class: 'sub', for: 'night-notes', text: 'Notes' }), notes));
+
+  kids.push(editor.el);
+  const clipsToo = !manual && !imported;
+  kids.push(h('details', { class: 'more quiet danger-zone' }, h('summary', { text: `Delete this ${what(n)}…` }),
+    h('p', { text: `Removes this ${what(n)}${clipsToo ? ' and its clips' : ''} from this phone. This cannot be undone.` }),
+    h('button', { type: 'button', class: 'danger', onclick: async () => {
+      if (!confirm(`Delete this ${what(n)}${clipsToo ? ' and its clips' : ''}? This cannot be undone.`)) return;
+      await db.deleteNight(n.id); location.hash = '#nights';
+    } }, `Delete ${what(n)}`)));
   setView(...kids);
 }
 
 /**
- * Bed and wake times, and night or nap. A recording keeps its own start and end (re-scoring needs them): fixed times
- * are stored next to them (bedStart, bedEnd). A hand entry has no recording, so its own times change.
+ * Bed and wake times, and night or nap, as a card that folds away (open from the start on a hand entry). A recording
+ * keeps its own start and end (re-scoring needs them): fixed times are stored next to them (bedStart, bedEnd). A hand
+ * entry has no recording, so its own times change.
  */
 function timesEditor(n) {
   const manual = isManual(n);
@@ -796,7 +845,11 @@ function timesEditor(n) {
   const sIn = h('input', { type: 'datetime-local', id: 'bed-start', value: s0 });
   const eIn = h('input', { type: 'datetime-local', id: 'bed-end', value: e0 });
   const msg = h('p', { class: 'warn-line', role: 'status', hidden: true });
-  const save = h('button', { type: 'button', class: 'primary', onclick: async () => {
+  const reset = timesEdited(n) && !manual ? h('button', { type: 'button', onclick: async () => {
+    delete n.bedStart; delete n.bedEnd;
+    await db.putNight(n); toast('Back to the recorded times.'); route();
+  } }, 'Use the recorded times') : null;
+  const save = h('button', { type: 'button', class: reset ? 'primary' : 'primary wide', onclick: async () => {
     const s = fromInput(sIn.value), e = fromInput(eIn.value);
     const err = checkTimes(s, e, kind);
     if (err) { msg.textContent = err; msg.hidden = false; return; }
@@ -810,10 +863,6 @@ function timesEditor(n) {
     toast('Times saved.');
     route();
   } }, 'Save times');
-  const reset = timesEdited(n) && !manual ? h('button', { type: 'button', class: 'small', onclick: async () => {
-    delete n.bedStart; delete n.bedEnd;
-    await db.putNight(n); toast('Back to the recorded times.'); route();
-  } }, 'Use the recorded times') : null;
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Night or nap' });
   for (const [k, label] of [['night', 'Night'], ['nap', 'Nap']]) {
     seg.append(h('button', { type: 'button', 'aria-pressed': kind === k ? 'true' : 'false', text: label, onclick: async () => {
@@ -822,28 +871,29 @@ function timesEditor(n) {
       await db.putNight(n); toast(k === 'nap' ? 'Saved as a nap.' : 'Saved as a night.'); route();
     } }));
   }
-  const el = h('div', { class: 'card' },
-    h('p', { class: 'label', text: 'This was a' }), seg,
-    h('label', { for: 'bed-start', text: kind === 'nap' ? 'Nap start' : 'In bed' }), sIn,
-    h('label', { for: 'bed-end', text: kind === 'nap' ? 'Nap end' : 'Up' }), eIn,
+  const el = h('details', { class: 'card', open: manual ? true : null },
+    h('summary', {}, h('h2', { text: 'Times' }), h('span', {}, `${hm(t.start)} – ${hm(t.end)} · ${kind}`, h('b', {}, h('i', { text: ' · ' }), 'Change'))),
+    h('span', { class: 'sub', text: 'This was a' }), seg,
+    h('div', { class: 'field' }, h('label', { for: 'bed-start', text: kind === 'nap' ? 'Nap start' : 'In bed' }), sIn),
+    h('div', { class: 'field' }, h('label', { for: 'bed-end', text: kind === 'nap' ? 'Nap end' : 'Up' }), eIn),
     msg,
-    h('div', { class: 'row gap-top' }, save, reset),
+    reset ? h('div', { class: 'grid2' }, save, reset) : save,
     h('p', { class: 'hint', text: manual ? 'Entered by hand, so these are its only times.'
       : `For when bedside was started late, or left running after you got up. The recording stays as it was; only the ${kind === 'nap' ? 'nap' : 'sleep'} times change.` }),
   );
-  return { el, focus() { el.scrollIntoView({ block: 'center' }); eIn.focus({ preventScroll: true }); } };
+  return { el, focus() { el.open = true; el.scrollIntoView({ block: 'center' }); eIn.focus({ preventScroll: true }); } };
 }
 
-/** A night or nap as a card for the day page. */
-function recordCard(n) {
+/** A night or nap as a row for the day page. */
+function recordRow(n) {
   const t = bedTimes(n);
-  return h('a', { class: 'card', href: nightHref(n) },
-    h('div', {}, h('b', { text: `${isNap(n) ? 'Nap' : 'Night'} ${hm(t.start)} – ${hm(t.end)}` }),
+  return h('a', { href: nightHref(n) },
+    h('span', {}, h('b', { text: `${isNap(n) ? 'Nap' : 'Night'} ${hm(t.start)} – ${hm(t.end)}` }),
       n.source === 'imported' ? h('span', { class: 'badge imp', text: 'imported' }) : null,
       isManual(n) ? h('span', { class: 'badge', text: 'by hand' }) : null,
-      timesEdited(n) ? h('span', { class: 'badge', text: 'times fixed' }) : null),
-    h('div', { class: 'muted', text: `${dur(inBedSec(n))} ${bedWord(n)}` + (Number.isFinite(n.snorePct) ? ` · snoring ${pct(n.snorePct)}` : '') }),
-  );
+      timesEdited(n) ? h('span', { class: 'badge', text: 'times fixed' }) : null,
+      h('small', { text: `${dur(inBedSec(n))} ${bedWord(n)}` + (Number.isFinite(n.snorePct) ? ` · snoring ${pct(n.snorePct)}` : '') })),
+    h('span', { class: 'go', text: '›' }));
 }
 
 // ---------- One day ----------
@@ -855,21 +905,36 @@ async function renderDay(key) {
   const prev = new Date(date.getFullYear(), date.getMonth(), date.getDate() - 1);
   const next = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
   const today = new Date(); today.setHours(0, 0, 0, 0);
+  const nav = h('div', { class: 'nav' },
+    h('a', { href: '#day/' + dateKey(prev), 'aria-label': 'Previous day, ' + dayName(prev.getTime()), text: '‹' }),
+    next <= today ? h('a', { href: '#day/' + dateKey(next), 'aria-label': 'Next day, ' + dayName(next.getTime()), text: '›' }) : h('span', { 'aria-hidden': 'true', text: '›' }));
+  let hero;
+  if (d) {
+    const band = sleepBand(d.totalSec, goal());
+    const parts = [];
+    if (d.hasNight) parts.push(`night ${dur(d.nightSec)}`);
+    if (d.naps) parts.push(`${d.naps === 1 ? 'nap' : d.naps + ' naps'} ${dur(d.napSec)}`);
+    hero = h('div', { class: 'card' }, h('div', { class: 'herorow' },
+      ring({ nightSec: d.nightSec, napSec: d.napSec, goal: goal(), band, center: hmm(d.totalSec), sub: 'of ' + hoursText(goal()),
+        label: `${dur(d.totalSec)} of sleep against a ${hoursText(goal())} goal, ${BAND_NAMES[band].toLowerCase()}` }),
+      h('div', { class: 'herotext' },
+        h('span', { class: 'lab', text: 'Sleep in all' }), h('span', { class: 'num', text: dur(d.totalSec) }),
+        bandTag(d.totalSec), h('span', { class: 'time', text: parts.join(' + ') }))));
+  } else {
+    hero = h('div', { class: 'card' }, h('p', { class: 'muted', text: 'Nothing recorded for this day.' }));
+  }
+  const nights = recs.filter((n) => !isNap(n)).length, naps = recs.length - nights;
+  const count = [nights ? `${nights} night${nights === 1 ? '' : 's'}` : '', naps ? `${naps} nap${naps === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   setView(
-    h('a', { href: '#nights', class: 'muted', text: '‹ Nights' }),
-    h('h1', { text: dayLabel(date.getTime()) }),
-    h('div', { class: 'row spread' },
-      h('a', { href: '#day/' + dateKey(prev), text: '‹ ' + shortDay(prev.getTime()) }),
-      next <= today ? h('a', { href: '#day/' + dateKey(next), text: shortDay(next.getTime()) + ' ›' }) : h('span')),
-    h('div', { class: 'tiles gap-top' },
-      tile(d ? dur(d.totalSec) : '–', 'sleep in all'),
-      tile(d && d.hasNight ? dur(d.nightSec) : '–', 'night'),
-      tile(d && d.naps ? dur(d.napSec) : '–', d && d.naps ? `${d.naps} nap${d.naps === 1 ? '' : 's'}` : 'naps'),
-    ),
-    d ? h('p', { class: 'band-line' }, bandTag(d.totalSec)) : null,
-    h('p', { class: 'hint', text: 'A day = the night that ended that morning + that day’s naps, as time in bed. Time two records share (two apps recording the same night) counts once.' }),
-    recs.length ? recs.map(recordCard) : h('p', { class: 'muted', text: 'Nothing recorded for this day.' }),
-    h('p', {}, h('a', { href: '#add/night', text: 'Add a missed night or nap' })),
+    h('a', { href: '#nights', class: 'back', text: '‹ Nights' }),
+    h('div', { class: 'top' }, h('h1', { text: dayName(date.getTime()) }), nav),
+    hero,
+    h('div', { class: 'card' },
+      h('div', { class: 'card-h' }, h('h2', { text: 'What counted' }), h('span', { text: count })),
+      recs.length ? h('div', { class: 'rows stacked' }, recs.map(recordRow)) : null,
+      h('a', { class: 'btn wide', href: '#add/night', text: '+ Add a missed night or nap' }),
+      h('details', { class: 'more' }, h('summary', { text: 'How a day is counted' }),
+        h('p', { text: 'A day = the night that ended that morning + that day’s naps, as time in bed. Time two records share (two apps recording the same night) counts once.' }))),
   );
 }
 
@@ -898,7 +963,18 @@ async function renderAdd(arg) {
   const sIn = h('input', { type: 'datetime-local', id: 'add-start', value: toInput(s) });
   const eIn = h('input', { type: 'datetime-local', id: 'add-end', value: toInput(e) });
   const msg = h('p', { class: 'warn-line', role: 'status', hidden: true });
-  const save = h('button', { type: 'button', class: 'primary', onclick: async () => {
+  // "7h 15m in bed · counts toward Thu, Dec 10", kept up to date as the times change
+  const sum = h('p', { class: 'sum-line', role: 'status' });
+  const update = () => {
+    const a = fromInput(sIn.value), b = fromInput(eIn.value);
+    if (!(b > a)) { sum.replaceChildren(); return; }
+    const key = dayKeyOf(manualRecord({ kind, start: a, end: b, id: 'preview' }));
+    sum.replaceChildren(h('b', { text: dur((b - a) / 1000) }), kind === 'nap' ? ' nap · counts toward ' : ' in bed · counts toward ', h('b', { text: shortDay(parseKey(key).getTime()) }));
+  };
+  sIn.addEventListener('input', update);
+  eIn.addEventListener('input', update);
+  update();
+  const save = h('button', { type: 'button', class: 'primary wide', onclick: async () => {
     const a = fromInput(sIn.value), b = fromInput(eIn.value);
     const err = checkTimes(a, b, kind);
     if (err) { msg.textContent = err; msg.hidden = false; return; }
@@ -913,27 +989,28 @@ async function renderAdd(arg) {
     location.hash = '#day/' + dayKeyOf(rec);
   } }, kind === 'nap' ? 'Save nap' : 'Save night');
   setView(
-    h('a', { href: '#nights', class: 'muted', text: '‹ Nights' }),
-    h('h1', { text: 'Add a night or nap' }),
-    seg,
+    h('a', { href: '#nights', class: 'back', text: '‹ Nights' }),
+    h('div', { class: 'top' }, h('h1', { text: 'Add a night or nap' }), h('span', { text: 'by hand' })),
     h('div', { class: 'card' },
-      h('label', { for: 'add-start', text: kind === 'nap' ? 'Nap start' : 'In bed' }), sIn,
-      h('label', { for: 'add-end', text: kind === 'nap' ? 'Nap end' : 'Up' }), eIn,
-      msg,
-      h('div', { class: 'row gap-top' }, save),
-    ),
-    h('p', { class: 'hint', text: 'For sleep bedside didn’t record. It’s marked as entered by hand: times only, left out of the snoring numbers.'
-      + (kind === 'night' ? (fromAvg ? ' The times start at your average bed and wake times of the past 30 days.' : '') : ' The times start at the last 45 minutes.') }),
+      seg,
+      h('div', { class: 'field' }, h('label', { for: 'add-start', text: kind === 'nap' ? 'Nap start' : 'In bed' }), sIn),
+      h('div', { class: 'field' }, h('label', { for: 'add-end', text: kind === 'nap' ? 'Nap end' : 'Up' }), eIn),
+      msg, sum, save,
+      h('p', { class: 'hint', text: kind === 'nap' ? 'The times start at the last 45 minutes.'
+        : fromAvg ? 'The times start at your usual bed and wake times of the past 30 days.' : 'The times start at 21:00 – 05:00 last night.' }),
+      h('details', { class: 'more' }, h('summary', { text: 'What “by hand” means' }),
+        h('p', { text: 'For sleep bedside didn’t record. It’s marked as entered by hand: times only, left out of the snoring numbers.' }))),
   );
 }
 
-/** Preview this night at another snore threshold (from its frame log); nothing is saved unless the button is used. */
+/** Preview this night at another snore threshold (from its frame log), folded under the night's picture. Nothing is saved unless the button is used. */
 function thresholdPreview(n, log, redraw) {
   const saved = (n.settings && n.settings.threshold) || DEFAULTS.threshold;
   const p100 = (v) => Math.round(v * 100) + '%';
-  const range = h('input', { type: 'range', min: 0.2, max: 0.9, step: 0.05, value: saved, 'aria-label': 'Snore threshold for this night' });
-  const out = h('p', { class: 'muted', role: 'status' });
-  const apply = h('button', { type: 'button', class: 'small', disabled: true }, 'Use this threshold for all nights');
+  const range = h('input', { type: 'range', id: 'thr-try', min: 0.2, max: 0.9, step: 0.05, value: saved });
+  const val = h('b', { class: 'val' });
+  const out = h('p', { class: 'sum-line', role: 'status' });
+  const apply = h('button', { type: 'button', class: 'wide', disabled: true });
   let frame = 0;
   const show = (draw = true) => {
     const thr = Math.round(Number(range.value) * 100) / 100;
@@ -941,18 +1018,20 @@ function thresholdPreview(n, log, redraw) {
     const r = same ? n : rescore(n, log, { threshold: thr });
     if (draw) redraw(r, same ? {} : { threshold: thr });
     const diff = r.snoreSec - n.snoreSec;
+    val.textContent = p100(thr);
     out.textContent = same ? `Counted at ${p100(saved)}: snoring ${pct(n.snorePct)} (${dur(n.snoreSec)}).`
-      : `At ${p100(thr)}: snoring ${pct(r.snorePct)} (${dur(r.snoreSec)}), ` + (diff === 0 ? `the same as at ${p100(saved)}` : `${dur(Math.abs(diff))} ${diff < 0 ? 'less' : 'more'} than at ${p100(saved)}`) + '. Preview only.';
+      : `At ${p100(thr)}: snoring ${pct(r.snorePct)} (${dur(r.snoreSec)}), ` + (diff === 0 ? `the same as at ${p100(saved)}` : `${dur(Math.abs(diff))} ${diff < 0 ? 'less' : 'more'} than at ${p100(saved)}`) + '. Preview only: the picture above shows it.';
+    apply.textContent = `Use ${p100(thr)} for all nights`;
     apply.disabled = same;
   };
   range.addEventListener('input', () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(show); });
   apply.addEventListener('click', async () => { if ((await rescoreAll(Number(range.value))) !== null) route(); });
   show(false); // the chart is drawn once the page is on screen
-  return [
-    h('h2', { text: 'Snore threshold' }),
-    h('p', { class: 'hint', text: 'How sure the sound model must be before a moment counts as snoring. Slide to preview this night at another threshold; nothing changes until you tap the button.' }),
-    range, out, apply,
-  ];
+  return h('details', { class: 'more' }, h('summary', { text: 'Try another snore threshold' }),
+    h('p', { class: 'set-row' }, h('label', { class: 'what', for: 'thr-try', text: 'Count as snoring when the model is this sure' }), val),
+    range,
+    h('div', { class: 'ends' }, h('span', { text: 'Catches more' }), h('span', { text: 'Catches less' })),
+    out, apply);
 }
 
 /**
