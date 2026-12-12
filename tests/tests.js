@@ -14,6 +14,7 @@ import {
 } from '../js/sleep.js';
 import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText, BAND_COLORS } from '../js/bands.js';
 import { ring, weekBars, spark, diaryChart } from '../js/charts.js';
+import { viewportStuck, nudgeBlocked } from '../js/viewport.js';
 
 const out = document.getElementById('out');
 const results = { pass: 0, fail: 0, failures: [], bench: null };
@@ -535,6 +536,19 @@ async function unit() {
     ok(sp.weekend.n === 2 && sp.weekdays.n === 5, 'counts');
     near(sp.weekend.avg, 8.5, 1e-9, 'weekend avg');
     ok(clockFrom6pm(-30) === '17:30' && clockFrom6pm(NaN) === '–', 'clock wraps');
+  });
+
+  await test('stuck viewport (iOS 26): spotted when offset or short, held back while typing or zoomed', () => {
+    const vv = (offsetTop, height, scale = 1) => ({ offsetTop, height, scale });
+    ok(!viewportStuck(vv(0, 800), 800), 'normal');
+    ok(!viewportStuck(vv(0.3, 799.5), 800), 'rounding is not the fault');
+    ok(viewportStuck(vv(240, 800), 800), 'offset');
+    ok(viewportStuck(vv(0, 560), 800), 'short (keyboard gone, viewport not back)');
+    ok(!viewportStuck(null, 800), 'no visualViewport');
+    ok(!nudgeBlocked(vv(240, 800), { tagName: 'BUTTON' }) && !nudgeBlocked(vv(240, 800), null), 'a button or nothing focused');
+    ok(nudgeBlocked(vv(240, 800), { tagName: 'TEXTAREA' }) && nudgeBlocked(vv(240, 800), { tagName: 'INPUT' }), 'a text field has the keyboard');
+    ok(nudgeBlocked(vv(240, 800), { tagName: 'DIV', isContentEditable: true }), 'editable');
+    ok(nudgeBlocked(vv(120, 400, 2), null), 'pinch-zoomed on purpose');
   });
 
   await test('import: an end time equal to the start falls back to the monitoring time, not 24 hours', () => {

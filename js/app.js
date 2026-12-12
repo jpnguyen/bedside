@@ -13,9 +13,10 @@ import {
 import { DEFAULTS, rescore, soundTrace } from './night.js';
 import { diagnose } from './diagnose.js';
 import { modelBoostDb, wavPeaks } from './dsp.js';
+import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.19';
+export const VERSION = '0.1.20';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -1151,7 +1152,8 @@ async function renderTrends(rangeArg) {
   let diaryDays = rows.length; // the diary leaves off the empty days before the first one with sleep
   while (diaryDays > 1 && !rows[diaryDays - 1].segs.length) diaryDays--;
   const rowKeys = new Set(rows.map((r) => r.key));
-  const reg = regularity(sleepDays(all).filter((d) => rowKeys.has(d.key)));
+  const reg = regularity(sleepDays(all).filter((d) => rowKeys.has(d.key))); // the diary's days, for its own note
+  const usual = regularity(sdays); // the chosen range, for the Usual hours tile
   const wkend = weekendSplit(sdays);
   const sleepChartBox = h('div'), diary = h('div'), wkSleep = h('div');
   const counts = bandCounts(sdays, goal());
@@ -1195,7 +1197,7 @@ async function renderTrends(rangeArg) {
       h('td', { class: 'num' }, sn ? both(pct(sn.avgWith), `without ${pct(sn.avgWithout)}` + (sn.nWith !== n ? ` · ${sn.nWith} night${sn.nWith === 1 ? '' : 's'}` : '')) : both('–', 'not recorded')),
     );
   };
-  const spread = Number.isFinite(reg.wakeSd) ? `wake time varies ±${Math.round(reg.wakeSd)} min` : '';
+  const spread = Number.isFinite(usual.wakeSd) ? `wake time varies ±${Math.round(usual.wakeSd)} min` : '';
   const rangeName = { '30': 'last 30 days', '90': 'last 90 days', '365': 'last year', all: 'all time' }[key];
   setView(
     title(`${rangeName} · to ${shortDay(lastDay)}`),
@@ -1205,7 +1207,7 @@ async function renderTrends(rangeArg) {
       stat('Average sleep a day', hrs(sum.avgHours), `${sum.days} ${sum.days === 1 ? 'day' : 'days'} with sleep`, spark(sdays.slice(-60).map((d) => d.totalSec / 3600), 'sleep')),
       stat('On target', `${counts.ok || 0} of ${counts.n}`,
         BANDS.filter((b) => b !== 'ok' && counts[b]).map((b) => `${counts[b]} ${BAND_NAMES[b].toLowerCase()}`).join(' · ') || 'every day', split),
-      stat('Usual hours', reg.n ? `${clockFrom6pm(reg.bedMin)} → ${clockFrom6pm(reg.wakeMin)}` : '–', reg.n ? spread || 'in bed → up' : 'no nights', null, true),
+      stat('Usual hours', usual.n ? `${clockFrom6pm(usual.bedMin)} → ${clockFrom6pm(usual.wakeMin)}` : '–', usual.n ? spread || 'in bed → up' : 'no nights', null, true),
       stat('Naps', sum.napDays ? hrs(sum.avgNapMin / 60) : '–', sum.napDays ? `average, on ${sum.napDays} day${sum.napDays === 1 ? '' : 's'} with naps` : 'none in this range'),
       card(`Days against your ${hoursText(goal())} goal`, `${counts.n} days`, splitKey),
       card('Sleep per day', null, sleepChartBox,
@@ -1471,6 +1473,7 @@ async function main() {
   const upgraded = await upgradeStoredNights().catch(() => 0);
   if (upgraded) toast(`Updated ${upgraded} imported night${upgraded === 1 ? '' : 's'} for this version. To bring back the other app’s score, import its export file again (your tags, ratings and notes stay).`, 10000);
   setupDark();
+  watchViewport(); // iOS 26 can leave the tab bar mid-screen after a long scroll; this puts it back
   window.addEventListener('hashchange', route);
   const rec = await recoverUnfinishedNight().catch(() => null);
   if (rec) toast(`Saved an unfinished ${what(rec)} from ` + (isNap(rec) ? shortDay(rec.start) : nightLabel(rec.start)) + ' (the app had closed).', 7000);
