@@ -16,7 +16,7 @@ import { modelBoostDb, wavPeaks } from './dsp.js';
 import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.20';
+export const VERSION = '0.1.21';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -677,8 +677,10 @@ function calendar(all, mode) {
     }
     kids.push(card);
   }
-  if (m === months && new Date(today.getFullYear(), today.getMonth() - months, 1) >= new Date(oldest.getFullYear(), oldest.getMonth(), 1)) {
-    kids.push(h('button', { type: 'button', onclick: () => { app.calMonths = months + 6; route(); } }, 'Show earlier months'));
+  // one tap shows every earlier month, and they stay shown until the app is closed
+  const earlier = (today.getFullYear() - oldest.getFullYear()) * 12 + today.getMonth() - oldest.getMonth() + 1 - m;
+  if (m === months && earlier > 0) {
+    kids.push(h('button', { type: 'button', onclick: () => { app.calMonths = Infinity; route(); } }, `Show ${earlier} earlier month${earlier === 1 ? '' : 's'}`));
   }
   return kids;
 }
